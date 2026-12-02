@@ -1,1 +1,1 @@
-First build of Soranix: a native local music player with the Soranix classic skin. Import from Files, library, queue, playlists, 10-band EQ, spectrum/oscilloscope visualizer, background playback with lock-screen controls.
+Fixed adding songs: picking files in the Files picker now imports them. If a file can't be read, the app says which one instead of doing nothing. Songs with unreadable tags are still added.

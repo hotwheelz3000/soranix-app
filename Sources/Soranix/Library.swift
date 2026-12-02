@@ -44,6 +44,7 @@ final class Library: ObservableObject {
     private let artworkFolder: URL
     private let dbURL: URL
     private var byID: [UUID: Track] = [:]
+    private var scanning = false
     private var artCache = NSCache<NSUUID, UIImage>()
 
     init() {
@@ -128,6 +129,7 @@ final class Library: ObservableObject {
 
     /// Copies picked files (or every audio file inside picked folders) into Documents/Music.
     func importItems(_ urls: [URL]) async {
+        guard !urls.isEmpty else { return }
         importing = true
         defer { importing = false }
         var files: [URL] = []
@@ -137,21 +139,39 @@ final class Library: ObservableObject {
             files.append(contentsOf: Self.audioFiles(in: url))
         }
         var added = 0
+        var failed: [String] = []
         for src in files {
             let dest = uniqueDestination(for: src.lastPathComponent)
             do {
                 try FileManager.default.copyItem(at: src, to: dest)
-                if await addTrack(at: dest) { added += 1 }
             } catch {
+                failed.append(src.lastPathComponent)
                 continue
+            }
+            if await addTrack(at: dest) {
+                added += 1
+            } else {
+                try? FileManager.default.removeItem(at: dest)
+                failed.append(src.lastPathComponent)
             }
         }
         scoped.forEach { $0.stopAccessingSecurityScopedResource() }
         finishImport(added: added)
+        if files.isEmpty {
+            message = "No audio files found"
+        } else if let first = failed.first {
+            let more = failed.count > 1 ? " (+\(failed.count - 1) more)" : ""
+            message = (added > 0 ? "Added \(added). " : "") + "Couldn't read \(first)\(more)"
+        }
     }
 
     /// Picks up audio files dropped into the app's folder with the Files app or Finder.
     func scanDocuments() async {
+        // Closing the Files picker makes the app active again, which starts a scan
+        // while the import is still copying; let the import handle those files.
+        guard !importing, !scanning else { return }
+        scanning = true
+        defer { scanning = false }
         let known = Set(tracks.map(\.path))
         var added = 0
         for url in Self.audioFiles(in: documents) {
@@ -208,8 +228,14 @@ final class Library: ObservableObject {
     }
 
     private func addTrack(at url: URL) async -> Bool {
+        let rel = relativePath(url)
+        if tracks.contains(where: { $0.path == rel }) { return true }
         let asset = AVURLAsset(url: url)
-        let seconds = (try? await asset.load(.duration)).map(CMTimeGetSeconds) ?? 0
+        var seconds = (try? await asset.load(.duration)).map(CMTimeGetSeconds) ?? 0
+        if !seconds.isFinite || seconds <= 0, let f = try? AVAudioFile(forReading: url) {
+            // Tags unreadable: measure the audio itself.
+            seconds = Double(f.length) / f.fileFormat.sampleRate
+        }
         guard seconds.isFinite, seconds > 0 else { return false }
         let items = (try? await asset.load(.commonMetadata)) ?? []
         func text(_ id: AVMetadataIdentifier) async -> String? {
@@ -241,7 +267,7 @@ final class Library: ObservableObject {
                 hasArt = true
             }
         }
-        let track = Track(id: id, path: relativePath(url), title: title ?? fileName,
+        let track = Track(id: id, path: rel, title: title ?? fileName,
                           artist: artist ?? "Unknown Artist", album: album ?? "Unknown Album",
                           duration: seconds, hasArtwork: hasArt, added: Date())
         tracks.append(track)

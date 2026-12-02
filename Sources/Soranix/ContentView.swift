@@ -33,6 +33,15 @@ struct ContentView: View {
             }
             .padding(.horizontal, 8)
             .padding(.top, 4)
+            .fileImporter(isPresented: $ui.showImporter, allowedContentTypes: [.audio, .folder],
+                          allowsMultipleSelection: true) { result in
+                switch result {
+                case let .success(urls):
+                    Task { await library.importItems(urls) }
+                case let .failure(error):
+                    library.message = "Couldn't open files: \(error.localizedDescription)"
+                }
+            }
         }
         .overlay(alignment: .bottom) { Toast() }
         .sheet(item: $ui.addToPlaylist) { req in

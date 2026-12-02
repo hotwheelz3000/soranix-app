@@ -8,7 +8,7 @@ struct PlayerPanel: View {
     @AppStorage("showRemaining") private var showRemaining = false
     @AppStorage("visMode") private var visMode = 0
     @State private var scrub: Double?
-    @State private var importing = false
+    @EnvironmentObject private var ui: UIState
 
     var body: some View {
         ClassicWindow(title: "Soranix") {
@@ -27,12 +27,6 @@ struct PlayerPanel: View {
                 transport
             }
             .padding(8)
-        }
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.audio, .folder],
-                      allowsMultipleSelection: true) { result in
-            if case let .success(urls) = result {
-                Task { await library.importItems(urls) }
-            }
         }
     }
 
@@ -134,7 +128,7 @@ struct PlayerPanel: View {
                 Button { player.pause() } label: { Image(systemName: "pause.fill") }
                 Button { player.stop() } label: { Image(systemName: "stop.fill") }
                 Button { player.next() } label: { Image(systemName: "forward.end.fill") }
-                Button { importing = true } label: { Image(systemName: "eject.fill") }
+                Button { ui.showImporter = true } label: { Image(systemName: "eject.fill") }
             }
             .buttonStyle(.classic)
             Spacer(minLength: 6)

@@ -66,7 +66,7 @@ struct LibraryView: View {
     @AppStorage("libraryMode") private var mode: Mode = .songs
     @State private var search = ""
     @State private var group: (title: String, tracks: [Track])?
-    @State private var importing = false
+    @EnvironmentObject private var ui: UIState
     @State private var confirmDelete: [UUID]?
 
     var body: some View {
@@ -90,12 +90,6 @@ struct LibraryView: View {
                 footer
             }
             .padding(6)
-        }
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.audio, .folder],
-                      allowsMultipleSelection: true) { result in
-            if case let .success(urls) = result {
-                Task { await library.importItems(urls) }
-            }
         }
         .confirmationDialog(deleteTitle, isPresented: Binding(get: { confirmDelete != nil }, set: { if !$0 { confirmDelete = nil } }),
                             titleVisibility: .visible) {
@@ -132,7 +126,7 @@ struct LibraryView: View {
                     .padding(.horizontal, 6)
                     .frame(height: 30)
                     .lcd()
-                Button("+ ADD") { importing = true }.buttonStyle(.classic)
+                Button("+ ADD") { ui.showImporter = true }.buttonStyle(.classic)
             }
             HStack(spacing: 4) {
                 ForEach(Mode.allCases, id: \.self) { m in
