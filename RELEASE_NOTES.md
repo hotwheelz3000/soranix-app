@@ -1,1 +1,1 @@
-First build of the app.
+First build of Soranix: a native local music player with the Soranix classic skin. Import from Files, library, queue, playlists, 10-band EQ, spectrum/oscilloscope visualizer, background playback with lock-screen controls.

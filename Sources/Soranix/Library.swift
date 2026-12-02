@@ -1,0 +1,296 @@
+import AVFoundation
+import Foundation
+import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
+
+struct Track: Codable, Identifiable, Hashable {
+    var id: UUID
+    /// Path relative to the app's Documents folder.
+    var path: String
+    var title: String
+    var artist: String
+    var album: String
+    var duration: Double
+    var hasArtwork: Bool
+    var added: Date
+}
+
+struct Playlist: Codable, Identifiable, Hashable {
+    var id: UUID
+    var name: String
+    var trackIDs: [UUID]
+}
+
+private struct LibraryFile: Codable {
+    var tracks: [Track]
+    var playlists: [Playlist]
+}
+
+/// Songs live in Documents/Music (visible in the Files app under "On My iPhone >
+/// Soranix"). Tags, playlists and cover art live in Application Support.
+@MainActor
+final class Library: ObservableObject {
+    @Published private(set) var tracks: [Track] = []
+    @Published var playlists: [Playlist] = []
+    @Published private(set) var importing = false
+    @Published var message: String?
+
+    static let audioExtensions: Set<String> = ["mp3", "m4a", "aac", "flac", "wav", "aif", "aiff", "caf", "alac", "mp4"]
+
+    let documents: URL
+    let musicFolder: URL
+    private let supportFolder: URL
+    private let artworkFolder: URL
+    private let dbURL: URL
+    private var byID: [UUID: Track] = [:]
+    private var artCache = NSCache<NSUUID, UIImage>()
+
+    init() {
+        let fm = FileManager.default
+        documents = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        musicFolder = documents.appendingPathComponent("Music", isDirectory: true)
+        supportFolder = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Soranix", isDirectory: true)
+        artworkFolder = supportFolder.appendingPathComponent("Artwork", isDirectory: true)
+        dbURL = supportFolder.appendingPathComponent("library.json")
+        for dir in [musicFolder, supportFolder, artworkFolder] {
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        load()
+    }
+
+    // MARK: lookup
+
+    func track(_ id: UUID) -> Track? { byID[id] }
+
+    func url(for track: Track) -> URL { documents.appendingPathComponent(track.path) }
+
+    func artwork(for track: Track) -> UIImage? {
+        guard track.hasArtwork else { return nil }
+        if let img = artCache.object(forKey: track.id as NSUUID) { return img }
+        let url = artworkFolder.appendingPathComponent(track.id.uuidString + ".jpg")
+        guard let img = UIImage(contentsOfFile: url.path) else { return nil }
+        artCache.setObject(img, forKey: track.id as NSUUID)
+        return img
+    }
+
+    var sortedTracks: [Track] {
+        tracks.sorted(by: Self.artistOrder)
+    }
+
+    var albums: [(name: String, artist: String, tracks: [Track])] {
+        let groups = Dictionary(grouping: tracks) { $0.album }
+        return groups.map { key, value in
+            let sorted = value.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+            return (key, sorted.first?.artist ?? "", sorted)
+        }
+        .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    var artists: [(name: String, tracks: [Track])] {
+        let groups = Dictionary(grouping: tracks) { $0.artist }
+        return groups.map { key, value in
+            (key, value.sorted(by: Self.artistOrder))
+        }
+        .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    /// Artist, then album, then file name (keeps "01 ...", "02 ..." in order).
+    static func artistOrder(_ a: Track, _ b: Track) -> Bool {
+        if a.artist != b.artist { return a.artist.localizedCaseInsensitiveCompare(b.artist) == .orderedAscending }
+        if a.album != b.album { return a.album.localizedCaseInsensitiveCompare(b.album) == .orderedAscending }
+        return a.path.localizedStandardCompare(b.path) == .orderedAscending
+    }
+
+    // MARK: saving
+
+    private func load() {
+        guard let data = try? Data(contentsOf: dbURL),
+              let file = try? JSONDecoder().decode(LibraryFile.self, from: data) else { return }
+        tracks = file.tracks
+        playlists = file.playlists
+        reindex()
+    }
+
+    func save() {
+        let file = LibraryFile(tracks: tracks, playlists: playlists)
+        if let data = try? JSONEncoder().encode(file) {
+            try? data.write(to: dbURL, options: .atomic)
+        }
+    }
+
+    private func reindex() {
+        byID = Dictionary(uniqueKeysWithValues: tracks.map { ($0.id, $0) })
+    }
+
+    // MARK: importing
+
+    /// Copies picked files (or every audio file inside picked folders) into Documents/Music.
+    func importItems(_ urls: [URL]) async {
+        importing = true
+        defer { importing = false }
+        var files: [URL] = []
+        var scoped: [URL] = []
+        for url in urls {
+            if url.startAccessingSecurityScopedResource() { scoped.append(url) }
+            files.append(contentsOf: Self.audioFiles(in: url))
+        }
+        var added = 0
+        for src in files {
+            let dest = uniqueDestination(for: src.lastPathComponent)
+            do {
+                try FileManager.default.copyItem(at: src, to: dest)
+                if await addTrack(at: dest) { added += 1 }
+            } catch {
+                continue
+            }
+        }
+        scoped.forEach { $0.stopAccessingSecurityScopedResource() }
+        finishImport(added: added)
+    }
+
+    /// Picks up audio files dropped into the app's folder with the Files app or Finder.
+    func scanDocuments() async {
+        let known = Set(tracks.map(\.path))
+        var added = 0
+        for url in Self.audioFiles(in: documents) {
+            let rel = relativePath(url)
+            if known.contains(rel) || rel.hasPrefix("Inbox/") { continue }
+            if await addTrack(at: url) { added += 1 }
+        }
+        // Forget songs whose files were removed outside the app.
+        let missing = tracks.filter { !FileManager.default.fileExists(atPath: url(for: $0).path) }
+        if !missing.isEmpty { remove(Set(missing.map(\.id)), deleteFiles: false) }
+        finishImport(added: added)
+    }
+
+    private func finishImport(added: Int) {
+        if added > 0 {
+            reindex()
+            save()
+            message = added == 1 ? "Added 1 song" : "Added \(added) songs"
+        }
+    }
+
+    private static func audioFiles(in url: URL) -> [URL] {
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) else { return [] }
+        if !isDir.boolValue {
+            return audioExtensions.contains(url.pathExtension.lowercased()) ? [url] : []
+        }
+        guard let walker = FileManager.default.enumerator(at: url, includingPropertiesForKeys: nil,
+                                                          options: [.skipsHiddenFiles]) else { return [] }
+        var out: [URL] = []
+        for case let file as URL in walker where audioExtensions.contains(file.pathExtension.lowercased()) {
+            out.append(file)
+        }
+        return out.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+    }
+
+    private func uniqueDestination(for name: String) -> URL {
+        var dest = musicFolder.appendingPathComponent(name)
+        let base = (name as NSString).deletingPathExtension
+        let ext = (name as NSString).pathExtension
+        var n = 2
+        while FileManager.default.fileExists(atPath: dest.path) {
+            dest = musicFolder.appendingPathComponent("\(base) \(n).\(ext)")
+            n += 1
+        }
+        return dest
+    }
+
+    private func relativePath(_ url: URL) -> String {
+        let full = url.standardizedFileURL.resolvingSymlinksInPath().path
+        let root = documents.standardizedFileURL.resolvingSymlinksInPath().path
+        if full.hasPrefix(root + "/") { return String(full.dropFirst(root.count + 1)) }
+        return url.lastPathComponent
+    }
+
+    private func addTrack(at url: URL) async -> Bool {
+        let asset = AVURLAsset(url: url)
+        let seconds = (try? await asset.load(.duration)).map(CMTimeGetSeconds) ?? 0
+        guard seconds.isFinite, seconds > 0 else { return false }
+        let items = (try? await asset.load(.commonMetadata)) ?? []
+        func text(_ id: AVMetadataIdentifier) async -> String? {
+            guard let item = AVMetadataItem.metadataItems(from: items, filteredByIdentifier: id).first else { return nil }
+            let value = try? await item.load(.stringValue)
+            return value?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        }
+        let fileName = url.deletingPathExtension().lastPathComponent
+        var title = await text(.commonIdentifierTitle)
+        var artist = await text(.commonIdentifierArtist)
+        let album = await text(.commonIdentifierAlbumName)
+        // "Artist - Title.mp3" when the file has no tags.
+        if title == nil {
+            let parts = fileName.components(separatedBy: " - ")
+            if parts.count >= 2, artist == nil {
+                artist = parts[0]
+                title = parts.dropFirst().joined(separator: " - ")
+            } else {
+                title = fileName
+            }
+        }
+        let id = UUID()
+        var hasArt = false
+        if let artItem = AVMetadataItem.metadataItems(from: items, filteredByIdentifier: .commonIdentifierArtwork).first,
+           let data = try? await artItem.load(.dataValue),
+           let image = UIImage(data: data) {
+            let jpeg = Self.thumbnail(image).jpegData(compressionQuality: 0.85)
+            if let jpeg, (try? jpeg.write(to: artworkFolder.appendingPathComponent(id.uuidString + ".jpg"))) != nil {
+                hasArt = true
+            }
+        }
+        let track = Track(id: id, path: relativePath(url), title: title ?? fileName,
+                          artist: artist ?? "Unknown Artist", album: album ?? "Unknown Album",
+                          duration: seconds, hasArtwork: hasArt, added: Date())
+        tracks.append(track)
+        byID[id] = track
+        return true
+    }
+
+    private static func thumbnail(_ image: UIImage) -> UIImage {
+        let side: CGFloat = 600
+        let scale = min(1, side / max(image.size.width, image.size.height))
+        if scale >= 1 { return image }
+        let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+        return UIGraphicsImageRenderer(size: size).image { _ in image.draw(in: CGRect(origin: .zero, size: size)) }
+    }
+
+    // MARK: editing
+
+    func remove(_ ids: Set<UUID>, deleteFiles: Bool = true) {
+        for id in ids {
+            guard let t = byID[id] else { continue }
+            if deleteFiles { try? FileManager.default.removeItem(at: url(for: t)) }
+            try? FileManager.default.removeItem(at: artworkFolder.appendingPathComponent(id.uuidString + ".jpg"))
+            artCache.removeObject(forKey: id as NSUUID)
+        }
+        tracks.removeAll { ids.contains($0.id) }
+        for i in playlists.indices { playlists[i].trackIDs.removeAll { ids.contains($0) } }
+        reindex()
+        save()
+    }
+
+    @discardableResult
+    func createPlaylist(_ name: String, tracks ids: [UUID] = []) -> Playlist {
+        let trimmed = name.trimmingCharacters(in: .whitespaces)
+        let p = Playlist(id: UUID(), name: trimmed.isEmpty ? "New Playlist" : trimmed, trackIDs: ids)
+        playlists.append(p)
+        save()
+        return p
+    }
+
+    func add(_ ids: [UUID], to playlistID: UUID) {
+        guard let i = playlists.firstIndex(where: { $0.id == playlistID }) else { return }
+        playlists[i].trackIDs.append(contentsOf: ids)
+        save()
+        message = "Added to \(playlists[i].name)"
+    }
+
+    func tracks(in playlist: Playlist) -> [Track] { playlist.trackIDs.compactMap { byID[$0] } }
+}
+
+extension String {
+    var nilIfEmpty: String? { isEmpty ? nil : self }
+}

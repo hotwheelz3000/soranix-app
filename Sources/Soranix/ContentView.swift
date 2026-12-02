@@ -1,0 +1,77 @@
+import SwiftUI
+
+enum Tab: String, CaseIterable {
+    case playlist = "PLAYLIST"
+    case library = "LIBRARY"
+    case lists = "LISTS"
+    case eq = "EQ"
+    case vis = "VIS"
+}
+
+struct ContentView: View {
+    @EnvironmentObject private var library: Library
+    @EnvironmentObject private var player: Player
+    @EnvironmentObject private var ui: UIState
+    @AppStorage("tab") private var tab: Tab = .library
+
+    var body: some View {
+        ZStack {
+            Skin.desktop.ignoresSafeArea()
+            VStack(spacing: 8) {
+                PlayerPanel()
+                tabBar
+                Group {
+                    switch tab {
+                    case .playlist: QueueView()
+                    case .library: LibraryView()
+                    case .lists: PlaylistsView()
+                    case .eq: EQView()
+                    case .vis: VisView()
+                    }
+                }
+                .frame(maxHeight: .infinity)
+            }
+            .padding(.horizontal, 8)
+            .padding(.top, 4)
+        }
+        .overlay(alignment: .bottom) { Toast() }
+        .sheet(item: $ui.addToPlaylist) { req in
+            PlaylistPicker(trackIDs: req.trackIDs)
+                .presentationDetents([.medium, .large])
+        }
+    }
+
+    private var tabBar: some View {
+        HStack(spacing: 4) {
+            ForEach(Tab.allCases, id: \.self) { t in
+                Button(t.rawValue) { tab = t }
+                    .buttonStyle(.classic(lit: tab == t))
+                    .frame(maxWidth: .infinity)
+            }
+        }
+        .lineLimit(1)
+        .minimumScaleFactor(0.7)
+    }
+}
+
+/// Short messages ("Added 3 songs") that fade out.
+struct Toast: View {
+    @EnvironmentObject private var library: Library
+
+    var body: some View {
+        if let msg = library.message {
+            Text(msg)
+                .font(Skin.mono(13))
+                .foregroundStyle(Skin.green)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .lcd()
+                .padding(.bottom, 24)
+                .transition(.opacity)
+                .task(id: msg) {
+                    try? await Task.sleep(for: .seconds(2))
+                    withAnimation { library.message = nil }
+                }
+        }
+    }
+}
