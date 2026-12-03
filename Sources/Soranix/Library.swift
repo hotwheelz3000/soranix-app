@@ -156,8 +156,18 @@ final class Library: ObservableObject {
             message = files.count == 1 ? "Importing 1 song…" : "Importing \(files.count) songs…"
         }
         var added = 0
+        var reused = 0
         var failed: [String] = []
+        // Songs by the folder they came from, for folder playlists.
+        var folderSongs: [URL: [UUID]] = [:]
+        let pickedFolders = urls.filter { $0.hasDirectoryPath }
         for src in files {
+            // Already imported (same file name and size): reuse it instead of copying again.
+            if let existing = existingTrack(matching: src) {
+                reused += 1
+                folderSongs[src.deletingLastPathComponent().standardizedFileURL, default: []].append(existing)
+                continue
+            }
             let dest = uniqueDestination(for: src.lastPathComponent)
             do {
                 if move {
@@ -169,8 +179,9 @@ final class Library: ObservableObject {
                 failed.append(src.lastPathComponent)
                 continue
             }
-            if await addTrack(at: dest) {
+            if let id = await addTrack(at: dest) {
                 added += 1
+                folderSongs[src.deletingLastPathComponent().standardizedFileURL, default: []].append(id)
             } else {
                 try? FileManager.default.removeItem(at: dest)
                 failed.append(src.lastPathComponent)
@@ -183,6 +194,24 @@ final class Library: ObservableObject {
         if move { lists.forEach { try? FileManager.default.removeItem(at: $0) } }
         scoped.forEach { $0.stopAccessingSecurityScopedResource() }
         finishImport(added: added)
+        // Each picked folder (and each folder inside it) that holds songs becomes a playlist.
+        if !pickedFolders.isEmpty {
+            var made: [String] = []
+            for (folder, ids) in folderSongs.sorted(by: { $0.key.path < $1.key.path }) where !ids.isEmpty {
+                let name = folder.lastPathComponent
+                if let i = playlists.firstIndex(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
+                    playlists[i].trackIDs = ids
+                } else {
+                    playlists.append(Playlist(id: UUID(), name: name, trackIDs: ids))
+                }
+                made.append(name)
+            }
+            if !made.isEmpty {
+                save()
+                let list = made.count == 1 ? "playlist \(made[0])" : "\(made.count) playlists"
+                notes.append("Made \(list)" + (reused > 0 ? " (\(reused) songs were already here)" : ""))
+            }
+        }
         if !notes.isEmpty, failed.isEmpty {
             message = ([added > 0 ? "Added \(added) songs" : nil].compactMap { $0 } + notes).joined(separator: "\n")
             return
@@ -193,6 +222,18 @@ final class Library: ObservableObject {
             let more = failed.count > 1 ? " (+\(failed.count - 1) more)" : ""
             message = (added > 0 ? "Added \(added). " : "") + "Couldn't read \(first)\(more)"
         }
+    }
+
+    /// A song already in the library with the same original file name and size.
+    private func existingTrack(matching src: URL) -> UUID? {
+        let name = src.lastPathComponent.lowercased()
+        let srcSize = (try? src.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? nil
+        for t in tracks where (t.path as NSString).lastPathComponent.lowercased() == name {
+            guard let srcSize else { return t.id }
+            let size = try? url(for: t).resourceValues(forKeys: [.fileSizeKey]).fileSize
+            if size == srcSize { return t.id }
+        }
+        return nil
     }
 
     // MARK: M3U playlists (e.g. exported from Flacbox)
@@ -325,7 +366,7 @@ final class Library: ObservableObject {
         for url in Self.audioFiles(in: documents) {
             let rel = relativePath(url)
             if known.contains(rel) || rel.hasPrefix("Inbox/") { continue }
-            if await addTrack(at: url) { added += 1 }
+            if await addTrack(at: url) != nil { added += 1 }
         }
         // Forget songs whose files were removed outside the app.
         let missing = tracks.filter { !FileManager.default.fileExists(atPath: url(for: $0).path) }
@@ -385,16 +426,17 @@ final class Library: ObservableObject {
         return url.lastPathComponent
     }
 
-    private func addTrack(at url: URL) async -> Bool {
+    @discardableResult
+    private func addTrack(at url: URL) async -> UUID? {
         let rel = relativePath(url)
-        if tracks.contains(where: { $0.path == rel }) { return true }
+        if let existing = tracks.first(where: { $0.path == rel }) { return existing.id }
         let asset = AVURLAsset(url: url)
         var seconds = (try? await asset.load(.duration)).map(CMTimeGetSeconds) ?? 0
         if !seconds.isFinite || seconds <= 0, let f = try? AVAudioFile(forReading: url) {
             // Tags unreadable: measure the audio itself.
             seconds = Double(f.length) / f.fileFormat.sampleRate
         }
-        guard seconds.isFinite, seconds > 0 else { return false }
+        guard seconds.isFinite, seconds > 0 else { return nil }
         let items = (try? await asset.load(.commonMetadata)) ?? []
         func text(_ id: AVMetadataIdentifier) async -> String? {
             guard let item = AVMetadataItem.metadataItems(from: items, filteredByIdentifier: id).first else { return nil }
@@ -430,7 +472,7 @@ final class Library: ObservableObject {
                           duration: seconds, hasArtwork: hasArt, added: Date())
         tracks.append(track)
         byID[id] = track
-        return true
+        return id
     }
 
     private static func thumbnail(_ image: UIImage) -> UIImage {

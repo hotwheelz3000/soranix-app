@@ -1,1 +1,1 @@
-Import M3U/M3U8 playlists (like Flacbox exports): + ADD > Songs, pick the .m3u. Soranix builds the playlist from songs already in your library and says how many it found.
++ ADD > Folder now turns each folder of songs into a playlist named after the folder (pick Flacbox > Music to get all your Flacbox playlist folders). Importing a folder again updates its playlist without copying songs twice.
