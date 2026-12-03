@@ -49,6 +49,11 @@ final class UIState: ObservableObject {
     }
 
     @Published var addToPlaylist: AddRequest?
-    /// The one Files picker for the whole app (more than one breaks on iOS 17+).
-    @Published var showImporter = false
+    enum Importer: String, Identifiable {
+        case songs, folder
+        var id: String { rawValue }
+    }
+
+    /// The Files picker to show (one for the whole app).
+    @Published var importer: Importer?
 }

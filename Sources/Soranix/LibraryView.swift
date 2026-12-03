@@ -126,7 +126,14 @@ struct LibraryView: View {
                     .padding(.horizontal, 6)
                     .frame(height: 30)
                     .lcd()
-                Button("+ ADD") { ui.showImporter = true }.buttonStyle(.classic)
+                Menu {
+                    Button { ui.importer = .songs } label: { Label("Songs", systemImage: "music.note") }
+                    Button { ui.importer = .folder } label: { Label("Folder", systemImage: "folder") }
+                } label: {
+                    Text("+ ADD")
+                }
+                .menuStyle(.button)
+                .buttonStyle(.classic)
             }
             HStack(spacing: 4) {
                 ForEach(Mode.allCases, id: \.self) { m in
@@ -218,7 +225,7 @@ struct LibraryView: View {
             Text("NO MUSIC YET")
                 .font(Skin.mono(16, .bold))
                 .foregroundStyle(Skin.green)
-            Text("Tap + ADD to import songs or whole folders from the Files app.\n\nYou can also copy music into\nOn My iPhone > Soranix\nwith the Files app or Finder.")
+            Text("Tap + ADD to import songs or a whole folder from the Files app (iCloud too).\n\nYou can also copy music into\nOn My iPhone > Soranix\nwith the Files app or Finder.")
                 .font(Skin.mono(12))
                 .foregroundStyle(Skin.green.opacity(0.8))
                 .multilineTextAlignment(.center)

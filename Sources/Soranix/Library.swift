@@ -127,8 +127,11 @@ final class Library: ObservableObject {
 
     // MARK: importing
 
-    /// Copies picked files (or every audio file inside picked folders) into Documents/Music.
-    func importItems(_ urls: [URL]) async {
+    /// Brings picked songs (or every audio file inside picked folders) into Documents/Music.
+    /// `move` is for files the picker already copied into the app's temp folder.
+    /// Everything else is read through NSFileCoordinator, which downloads iCloud
+    /// files that aren't on the phone yet.
+    func importItems(_ urls: [URL], move: Bool = false) async {
         guard !urls.isEmpty else { return }
         importing = true
         defer { importing = false }
@@ -138,12 +141,19 @@ final class Library: ObservableObject {
             if url.startAccessingSecurityScopedResource() { scoped.append(url) }
             files.append(contentsOf: Self.audioFiles(in: url))
         }
+        if !files.isEmpty {
+            message = files.count == 1 ? "Importing 1 song…" : "Importing \(files.count) songs…"
+        }
         var added = 0
         var failed: [String] = []
         for src in files {
             let dest = uniqueDestination(for: src.lastPathComponent)
             do {
-                try FileManager.default.copyItem(at: src, to: dest)
+                if move {
+                    try FileManager.default.moveItem(at: src, to: dest)
+                } else {
+                    try await Task.detached { try Self.coordinatedCopy(from: src, to: dest) }.value
+                }
             } catch {
                 failed.append(src.lastPathComponent)
                 continue
@@ -163,6 +173,21 @@ final class Library: ObservableObject {
             let more = failed.count > 1 ? " (+\(failed.count - 1) more)" : ""
             message = (added > 0 ? "Added \(added). " : "") + "Couldn't read \(first)\(more)"
         }
+    }
+
+    /// Copies a file, downloading it from iCloud first if needed (blocks; run off the main thread).
+    nonisolated private static func coordinatedCopy(from src: URL, to dest: URL) throws {
+        var coordError: NSError?
+        var copyError: Error?
+        NSFileCoordinator().coordinate(readingItemAt: src, options: [], error: &coordError) { readURL in
+            do {
+                try FileManager.default.copyItem(at: readURL, to: dest)
+            } catch {
+                copyError = error
+            }
+        }
+        if let coordError { throw coordError }
+        if let copyError { throw copyError }
     }
 
     /// Picks up audio files dropped into the app's folder with the Files app or Finder.
@@ -195,15 +220,23 @@ final class Library: ObservableObject {
 
     private static func audioFiles(in url: URL) -> [URL] {
         var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) else { return [] }
-        if !isDir.boolValue {
+        let exists = FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir)
+        // A missing path is usually an iCloud file not downloaded yet; the copy fetches it.
+        if !exists || !isDir.boolValue {
             return audioExtensions.contains(url.pathExtension.lowercased()) ? [url] : []
         }
-        guard let walker = FileManager.default.enumerator(at: url, includingPropertiesForKeys: nil,
-                                                          options: [.skipsHiddenFiles]) else { return [] }
+        guard let walker = FileManager.default.enumerator(at: url, includingPropertiesForKeys: nil) else { return [] }
         var out: [URL] = []
-        for case let file as URL in walker where audioExtensions.contains(file.pathExtension.lowercased()) {
-            out.append(file)
+        for case var file as URL in walker {
+            var name = file.lastPathComponent
+            // iCloud files not downloaded yet show up as ".Song.mp3.icloud".
+            if name.hasPrefix("."), name.hasSuffix(".icloud") {
+                name = String(name.dropFirst().dropLast(".icloud".count))
+                file = file.deletingLastPathComponent().appendingPathComponent(name)
+            } else if name.hasPrefix(".") {
+                continue
+            }
+            if audioExtensions.contains(file.pathExtension.lowercased()) { out.append(file) }
         }
         return out.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
     }

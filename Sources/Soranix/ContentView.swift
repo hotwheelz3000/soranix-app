@@ -1,4 +1,6 @@
 import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
 
 enum Tab: String, CaseIterable {
     case playlist = "PLAYLIST"
@@ -33,17 +35,15 @@ struct ContentView: View {
             }
             .padding(.horizontal, 8)
             .padding(.top, 4)
-            .fileImporter(isPresented: $ui.showImporter, allowedContentTypes: [.audio, .folder],
-                          allowsMultipleSelection: true) { result in
-                switch result {
-                case let .success(urls):
-                    Task { await library.importItems(urls) }
-                case let .failure(error):
-                    library.message = "Couldn't open files: \(error.localizedDescription)"
-                }
-            }
         }
         .overlay(alignment: .bottom) { Toast() }
+        .sheet(item: $ui.importer) { kind in
+            DocumentPicker(folder: kind == .folder) { urls in
+                // Songs come back as finished copies (iCloud ones downloaded by iOS).
+                Task { await library.importItems(urls, move: kind == .songs) }
+            }
+            .ignoresSafeArea()
+        }
         .sheet(item: $ui.addToPlaylist) { req in
             PlaylistPicker(trackIDs: req.trackIDs)
                 .presentationDetents([.medium, .large])
@@ -60,6 +60,35 @@ struct ContentView: View {
         }
         .lineLimit(1)
         .minimumScaleFactor(0.7)
+    }
+}
+
+/// Apple's Files picker. Songs use copy mode, so iOS downloads iCloud songs and hands
+/// over a local copy; folders open in place and the import downloads each song.
+struct DocumentPicker: UIViewControllerRepresentable {
+    let folder: Bool
+    let onPick: ([URL]) -> Void
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = folder
+            ? UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
+            : UIDocumentPickerViewController(forOpeningContentTypes: [.audio], asCopy: true)
+        picker.allowsMultipleSelection = true
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ controller: UIDocumentPickerViewController, context: Context) {}
+
+    func makeCoordinator() -> Coordinator { Coordinator(onPick: onPick) }
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let onPick: ([URL]) -> Void
+        init(onPick: @escaping ([URL]) -> Void) { self.onPick = onPick }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            onPick(urls)
+        }
     }
 }
 

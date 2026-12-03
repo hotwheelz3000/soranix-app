@@ -128,7 +128,7 @@ struct PlayerPanel: View {
                 Button { player.pause() } label: { Image(systemName: "pause.fill") }
                 Button { player.stop() } label: { Image(systemName: "stop.fill") }
                 Button { player.next() } label: { Image(systemName: "forward.end.fill") }
-                Button { ui.showImporter = true } label: { Image(systemName: "eject.fill") }
+                Button { ui.importer = .songs } label: { Image(systemName: "eject.fill") }
             }
             .buttonStyle(.classic)
             Spacer(minLength: 6)

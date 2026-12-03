@@ -6,7 +6,7 @@ Unofficial. Not made by or affiliated with the Soranix project; the name, skin c
 
 ## Features
 
-- **Import** songs or whole folders from the Files app (**+ ADD** or the eject button). Supports MP3, M4A/AAC, ALAC, FLAC, WAV, AIFF and CAF. You can also copy music into **On My iPhone > Soranix** with the Files app or Finder; it's picked up when the app opens or when you pull down on the library. "Open in Soranix" from other apps works too.
+- **Import** songs or whole folders from the Files app, iCloud Drive included (**+ ADD** → Songs or Folder, or the eject button). Supports MP3, M4A/AAC, ALAC, FLAC, WAV, AIFF and CAF. You can also copy music into **On My iPhone > Soranix** with the Files app or Finder; it's picked up when the app opens or when you pull down on the library. "Open in Soranix" from other apps works too.
 - **Library**: songs, albums and artists, with search. Tags and cover art are read from the files; untagged "Artist - Title.mp3" names are split automatically.
 - **Playlist window** (the queue): tap to jump, EDIT to reorder or delete, SAVE to make it a playlist.
 - **Playlists**: create, rename, reorder, delete. Long-press any song, album or artist for Play Next, Add to Queue, Add to Playlist and Delete.
