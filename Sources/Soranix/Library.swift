@@ -17,6 +17,8 @@ struct Track: Codable, Identifiable, Hashable {
     var duration: Double
     var hasArtwork: Bool
     var added: Date
+    /// Added from the file name only (iCloud song not downloaded yet).
+    var needsTags: Bool?
 }
 
 struct Playlist: Codable, Identifiable, Hashable {
@@ -322,7 +324,11 @@ final class Library: ObservableObject {
                 byFolder[dir, default: []].append(copy)
                 continue
             }
-            await ensureLocal(file)
+            if Self.isCloudOnly(file) {
+                byFolder[dir, default: []].append(addPlaceholder(at: file, link: link.id, path: path))
+                added += 1
+                continue
+            }
             if let id = await addTrack(at: file, link: link.id, path: path) {
                 added += 1
                 byFolder[dir, default: []].append(id)
@@ -395,7 +401,7 @@ final class Library: ObservableObject {
 
     /// Downloads an iCloud file that isn't on the phone yet (no-op if it is).
     func ensureLocal(_ url: URL) async {
-        if FileManager.default.fileExists(atPath: url.path) { return }
+        if !Self.isCloudOnly(url) { return }
         await Task.detached {
             var err: NSError?
             NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &err) { _ in }
@@ -605,10 +611,23 @@ final class Library: ObservableObject {
         return url.lastPathComponent
     }
 
-    @discardableResult
-    private func addTrack(at url: URL, link: UUID? = nil, path: String? = nil) async -> UUID? {
-        let rel = path ?? relativePath(url)
-        if let existing = tracks.first(where: { $0.link == link && $0.path == rel }) { return existing.id }
+    private struct Tags {
+        var title: String
+        var artist: String
+        var album: String
+        var seconds: Double
+        var art: UIImage?
+    }
+
+    /// Title/artist/album from the file name alone ("Artist - Title.mp3").
+    private static func nameTags(_ url: URL) -> (title: String, artist: String?) {
+        let fileName = url.deletingPathExtension().lastPathComponent
+        let parts = fileName.components(separatedBy: " - ")
+        if parts.count >= 2 { return (parts.dropFirst().joined(separator: " - "), parts[0]) }
+        return (fileName, nil)
+    }
+
+    private func readTags(_ url: URL) async -> Tags? {
         let asset = AVURLAsset(url: url)
         var seconds = (try? await asset.load(.duration)).map(CMTimeGetSeconds) ?? 0
         if !seconds.isFinite || seconds <= 0, let f = try? AVAudioFile(forReading: url) {
@@ -622,36 +641,83 @@ final class Library: ObservableObject {
             let value = try? await item.load(.stringValue)
             return value?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
         }
-        let fileName = url.deletingPathExtension().lastPathComponent
         var title = await text(.commonIdentifierTitle)
         var artist = await text(.commonIdentifierArtist)
         let album = await text(.commonIdentifierAlbumName)
-        // "Artist - Title.mp3" when the file has no tags.
         if title == nil {
-            let parts = fileName.components(separatedBy: " - ")
-            if parts.count >= 2, artist == nil {
-                artist = parts[0]
-                title = parts.dropFirst().joined(separator: " - ")
-            } else {
-                title = fileName
-            }
+            let guess = Self.nameTags(url)
+            title = guess.title
+            if artist == nil { artist = guess.artist }
         }
-        let id = UUID()
-        var hasArt = false
+        var art: UIImage?
         if let artItem = AVMetadataItem.metadataItems(from: items, filteredByIdentifier: .commonIdentifierArtwork).first,
            let data = try? await artItem.load(.dataValue),
            let image = UIImage(data: data) {
-            let jpeg = Self.thumbnail(image).jpegData(compressionQuality: 0.85)
-            if let jpeg, (try? jpeg.write(to: artworkFolder.appendingPathComponent(id.uuidString + ".jpg"))) != nil {
-                hasArt = true
-            }
+            art = Self.thumbnail(image)
         }
-        let track = Track(id: id, link: link, path: rel, title: title ?? fileName,
-                          artist: artist ?? "Unknown Artist", album: album ?? "Unknown Album",
-                          duration: seconds, hasArtwork: hasArt, added: Date())
+        return Tags(title: title ?? url.lastPathComponent, artist: artist ?? "Unknown Artist",
+                    album: album ?? "Unknown Album", seconds: seconds, art: art)
+    }
+
+    private func saveArt(_ image: UIImage?, for id: UUID) -> Bool {
+        guard let jpeg = image?.jpegData(compressionQuality: 0.85) else { return false }
+        artCache.removeObject(forKey: id as NSUUID)
+        return (try? jpeg.write(to: artworkFolder.appendingPathComponent(id.uuidString + ".jpg"))) != nil
+    }
+
+    @discardableResult
+    private func addTrack(at url: URL, link: UUID? = nil, path: String? = nil) async -> UUID? {
+        let rel = path ?? relativePath(url)
+        if let existing = tracks.first(where: { $0.link == link && $0.path == rel }) { return existing.id }
+        guard let tags = await readTags(url) else { return nil }
+        let id = UUID()
+        let hasArt = saveArt(tags.art, for: id)
+        let track = Track(id: id, link: link, path: rel, title: tags.title, artist: tags.artist, album: tags.album,
+                          duration: tags.seconds, hasArtwork: hasArt, added: Date())
         tracks.append(track)
         byID[id] = track
         return id
+    }
+
+    /// A linked iCloud song that isn't downloaded: added right away from its file name;
+    /// tags, art and length are read the first time it plays.
+    private func addPlaceholder(at url: URL, link: UUID, path: String) -> UUID {
+        if let existing = tracks.first(where: { $0.link == link && $0.path == path }) { return existing.id }
+        let guess = Self.nameTags(url)
+        let id = UUID()
+        let track = Track(id: id, link: link, path: path, title: guess.title, artist: guess.artist ?? "Unknown Artist",
+                          album: "Unknown Album", duration: 0, hasArtwork: false, added: Date(), needsTags: true)
+        tracks.append(track)
+        byID[id] = track
+        return id
+    }
+
+    /// Fills in tags for a song added from its file name (call once it's downloaded).
+    func fillTags(_ id: UUID) async {
+        guard let t = byID[id], t.needsTags == true, let tags = await readTags(url(for: t)),
+              let i = tracks.firstIndex(where: { $0.id == id }) else { return }
+        tracks[i].title = tags.title
+        tracks[i].artist = tags.artist
+        tracks[i].album = tags.album
+        tracks[i].duration = tags.seconds
+        tracks[i].hasArtwork = saveArt(tags.art, for: id)
+        tracks[i].needsTags = nil
+        byID[id] = tracks[i]
+        save()
+    }
+
+    /// Length from the opened audio file, so seeking works before tags are read.
+    func setDuration(_ id: UUID, _ seconds: Double) {
+        guard seconds > 0, let i = tracks.firstIndex(where: { $0.id == id }), tracks[i].duration <= 0 else { return }
+        tracks[i].duration = seconds
+        byID[id] = tracks[i]
+    }
+
+    /// True when the file is in iCloud and not on the phone yet.
+    nonisolated static func isCloudOnly(_ url: URL) -> Bool {
+        if !FileManager.default.fileExists(atPath: url.path) { return true }
+        let status = try? url.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey]).ubiquitousItemDownloadingStatus
+        return status == .notDownloaded
     }
 
     private static func thumbnail(_ image: UIImage) -> UIImage {

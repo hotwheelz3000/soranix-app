@@ -1,1 +1,1 @@
-No more copies: + ADD links songs and folders where they are and plays them from there. Linked folders rescan when the app opens, and each folder is a playlist. Songs copied in by older versions switch to the original and the copy is deleted. FOLDERS under the library lists linked folders.
+Linking a folder is instant now: iCloud songs that aren't downloaded are added by file name and download (with their real tags and art) the first time you play them. The picker closes as soon as iOS hands the songs over.

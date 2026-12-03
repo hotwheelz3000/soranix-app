@@ -259,7 +259,7 @@ final class Player: ObservableObject {
             return
         }
         let fileURL = library.url(for: track)
-        if !fetched, !FileManager.default.fileExists(atPath: fileURL.path) {
+        if !fetched, Library.isCloudOnly(fileURL) {
             // Linked iCloud song that isn't on the phone: download it, then play.
             library.message = "Downloading \(track.title)…"
             Task { @MainActor in
@@ -271,11 +271,24 @@ final class Player: ObservableObject {
         do {
             let f = try AVAudioFile(forReading: fileURL)
             file = f
-            current = track
+            if track.duration <= 0 {
+                library.setDuration(id, Double(f.length) / f.fileFormat.sampleRate)
+            }
+            current = library.track(id) ?? track
+            if track.needsTags == true {
+                // First play of a song added by file name: read its real tags now.
+                Task { @MainActor in
+                    await self.library.fillTags(id)
+                    if self.current?.id == id {
+                        self.current = self.library.track(id)
+                        self.updateNowPlaying()
+                    }
+                }
+            }
             let url = library.url(for: track)
             let bytes = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
             fileInfo = FileInfo(
-                kbps: track.duration > 0 ? Int(Double(bytes) * 8 / track.duration / 1000) : 0,
+                kbps: (current?.duration ?? 0) > 0 ? Int(Double(bytes) * 8 / (current?.duration ?? 1) / 1000) : 0,
                 kHz: Int((f.fileFormat.sampleRate / 1000).rounded()),
                 channels: Int(f.fileFormat.channelCount),
                 kind: url.pathExtension.uppercased())

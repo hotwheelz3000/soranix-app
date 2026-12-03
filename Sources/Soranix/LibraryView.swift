@@ -135,8 +135,8 @@ struct LibraryView: View {
                     .frame(height: 30)
                     .lcd()
                 Menu {
-                    Button { ui.importer = .songs } label: { Label("Songs", systemImage: "music.note") }
-                    Button { ui.importer = .folder } label: { Label("Folder", systemImage: "folder") }
+                    Button { ui.importer = .songs } label: { Label("Songs (iCloud ones download first)", systemImage: "music.note") }
+                    Button { ui.importer = .folder } label: { Label("Folder (instant, plays from iCloud)", systemImage: "folder") }
                 } label: {
                     Text("+ ADD")
                 }

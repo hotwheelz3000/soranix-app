@@ -40,6 +40,8 @@ struct ContentView: View {
         .sheet(item: $ui.importer) { kind in
             DocumentPicker(folder: kind == .folder) { urls in
                 // Linked in place, not copied.
+                ui.importer = nil
+                library.message = "Adding…"
                 Task { await library.importItems(urls) }
             }
             .ignoresSafeArea()
