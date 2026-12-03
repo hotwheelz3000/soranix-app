@@ -259,7 +259,7 @@ struct FoldersView: View {
                         .classicList()
                         .refreshable { await library.refresh() }
                     }
-                    Text("Songs play from these folders; nothing is copied. New songs you put in a folder show up when Soranix opens or when you pull down.")
+                    Text("Songs play from these folders; nothing is copied. To add songs, save them into a folder here with Files or Share > Save to Files. They show up when Soranix opens or when you pull down.")
                         .font(Skin.mono(10))
                         .foregroundStyle(Skin.label)
                     HStack(spacing: 4) {

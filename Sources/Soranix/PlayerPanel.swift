@@ -31,7 +31,7 @@ struct PlayerPanel: View {
     }
 
     private var marqueeText: String {
-        guard let t = player.current else { return "SORANIX  ***  TAP EJECT TO ADD MUSIC" }
+        guard let t = player.current else { return "SORANIX  ***  TAP EJECT TO LINK YOUR MUSIC FOLDER" }
         let n = player.index + 1
         return "\(n). \(t.artist) - \(t.title) (\(formatTime(t.duration)))"
     }
@@ -128,7 +128,7 @@ struct PlayerPanel: View {
                 Button { player.pause() } label: { Image(systemName: "pause.fill") }
                 Button { player.stop() } label: { Image(systemName: "stop.fill") }
                 Button { player.next() } label: { Image(systemName: "forward.end.fill") }
-                Button { ui.importer = .songs } label: { Image(systemName: "eject.fill") }
+                Button { ui.importer = .folder } label: { Image(systemName: "eject.fill") }
             }
             .buttonStyle(.classic)
             Spacer(minLength: 6)

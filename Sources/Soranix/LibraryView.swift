@@ -135,8 +135,8 @@ struct LibraryView: View {
                     .frame(height: 30)
                     .lcd()
                 Menu {
-                    Button { ui.importer = .songs } label: { Label("Songs (iCloud ones download first)", systemImage: "music.note") }
-                    Button { ui.importer = .folder } label: { Label("Folder (instant, plays from iCloud)", systemImage: "folder") }
+                    Button { ui.importer = .folder } label: { Label("Link Music Folder", systemImage: "folder") }
+                    Button { ui.importer = .playlist } label: { Label("Playlist File (.m3u)", systemImage: "music.note.list") }
                 } label: {
                     Text("+ ADD")
                 }
@@ -234,7 +234,7 @@ struct LibraryView: View {
             Text("NO MUSIC YET")
                 .font(Skin.mono(16, .bold))
                 .foregroundStyle(Skin.green)
-            Text("Tap + ADD to link songs or a whole folder from the Files app (iCloud too). Songs play from where they are; nothing is copied.")
+            Text("Tap + ADD > Link Music Folder and pick the folder your music is in (e.g. iCloud Drive > Flacbox > Music).\n\nTo add songs later, save them into that folder with Files or Share > Save to Files, then pull down here.")
                 .font(Skin.mono(12))
                 .foregroundStyle(Skin.green.opacity(0.8))
                 .multilineTextAlignment(.center)

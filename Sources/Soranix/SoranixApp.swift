@@ -50,7 +50,7 @@ final class UIState: ObservableObject {
 
     @Published var addToPlaylist: AddRequest?
     enum Importer: String, Identifiable {
-        case songs, folder
+        case folder, playlist
         var id: String { rawValue }
     }
 

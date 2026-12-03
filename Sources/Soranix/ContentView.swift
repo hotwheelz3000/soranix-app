@@ -38,7 +38,7 @@ struct ContentView: View {
         }
         .overlay(alignment: .bottom) { Toast() }
         .sheet(item: $ui.importer) { kind in
-            DocumentPicker(folder: kind == .folder) { urls in
+            DocumentPicker(kind: kind) { urls in
                 // Linked in place, not copied.
                 ui.importer = nil
                 library.message = "Adding…"
@@ -71,18 +71,19 @@ struct ContentView: View {
 
 /// Apple's Files picker, in open-in-place mode so Soranix can link to the originals.
 struct DocumentPicker: UIViewControllerRepresentable {
-    let folder: Bool
+    let kind: UIState.Importer
     let onPick: ([URL]) -> Void
 
-    /// Audio plus .m3u/.m3u8 playlists (e.g. exported from Flacbox).
-    static let songTypes: [UTType] = [.audio, .m3uPlaylist]
+    /// .m3u/.m3u8 playlists (e.g. exported from Flacbox).
+    static let playlistTypes: [UTType] = [.m3uPlaylist]
         + ["m3u8", "m3u"].compactMap { UTType(filenameExtension: $0) }
 
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        let picker = folder
+        // Folders are linked in place; small playlist files are simply copied in.
+        let picker = kind == .folder
             ? UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
-            : UIDocumentPickerViewController(forOpeningContentTypes: Self.songTypes, asCopy: false)
-        picker.allowsMultipleSelection = true
+            : UIDocumentPickerViewController(forOpeningContentTypes: Self.playlistTypes, asCopy: true)
+        picker.allowsMultipleSelection = kind == .playlist
         picker.delegate = context.coordinator
         return picker
     }

@@ -1,1 +1,1 @@
-Linking a folder is instant now: iCloud songs that aren't downloaded are added by file name and download (with their real tags and art) the first time you play them. The picker closes as soon as iOS hands the songs over.
+Works like Flacbox now: + ADD > Link Music Folder once (e.g. Flacbox > Music), then add songs by saving them into that folder with Files. They show up when Soranix opens or when you pull down, and download when played. The single-song picker is gone; + ADD > Playlist File imports .m3u playlists.
