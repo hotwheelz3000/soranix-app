@@ -1,1 +1,1 @@
-Works like Flacbox now: + ADD > Link Music Folder once (e.g. Flacbox > Music), then add songs by saving them into that folder with Files. They show up when Soranix opens or when you pull down, and download when played. The single-song picker is gone; + ADD > Playlist File imports .m3u playlists.
+Fixed: picking a folder froze the screen while Soranix scanned it, so the picker looked stuck. Scanning now runs in the background: songs appear right away and their tags fill in after.

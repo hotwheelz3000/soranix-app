@@ -58,7 +58,7 @@ final class Library: ObservableObject {
     @Published private(set) var progress: String?
     @Published var message: String?
 
-    static let audioExtensions: Set<String> = ["mp3", "m4a", "aac", "flac", "wav", "aif", "aiff", "caf", "alac", "mp4"]
+    nonisolated static let audioExtensions: Set<String> = ["mp3", "m4a", "aac", "flac", "wav", "aif", "aiff", "caf", "alac", "mp4"]
 
     let documents: URL
     let musicFolder: URL
@@ -291,24 +291,27 @@ final class Library: ObservableObject {
     @discardableResult
     func sync(_ link: MusicLink, announce: Bool) async -> String {
         guard link.isFolder, let root = linkRoots[link.id] else { return "\(link.name): can't open folder" }
-        var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: root.path, isDirectory: &isDir), isDir.boolValue else {
+        if announce { progress = "Scanning \(link.name)…" }
+        // Walk the folder off the main thread so the screen (and the picker) never freezes.
+        guard let items = await Task.detached(operation: { Self.scan(root) }).value else {
             return "\(link.name): folder not found"
         }
-        let rootPath = root.standardizedFileURL.path
-        let files = Self.audioFiles(in: root)
         var known: [String: UUID] = [:]
         for t in tracks where t.link == link.id { known[t.path] = t.id }
+        // Earlier copies by file name, to switch them over to the original.
+        var copies: [String: [UUID]] = [:]
+        for t in tracks where t.link == nil {
+            copies[(t.path as NSString).lastPathComponent.lowercased(), default: []].append(t.id)
+        }
         let hidden = Set(links.first(where: { $0.id == link.id })?.hidden ?? [])
         var seen = Set<String>()
         var byFolder: [String: [UUID]] = [:]
+        var fresh: [Track] = []
         var added = 0
         var converted = 0
-        var failed = 0
-        let newCount = files.filter { !hidden.contains(rel($0, rootPath)) && known[rel($0, rootPath)] == nil }.count
-        var done = 0
-        for file in files {
-            let path = rel(file, rootPath)
+        for (n, item) in items.enumerated() {
+            if n % 200 == 199 { await Task.yield() }
+            let path = item.path
             if hidden.contains(path) { continue }
             seen.insert(path)
             let dir = (path as NSString).deletingLastPathComponent
@@ -316,25 +319,30 @@ final class Library: ObservableObject {
                 byFolder[dir, default: []].append(id)
                 continue
             }
-            done += 1
-            if announce || newCount > 3 { progress = "Adding \(done)/\(newCount)…" }
-            if let copy = localCopy(matching: file) {
+            let name = item.url.lastPathComponent.lowercased()
+            if let copy = copies[name]?.first(where: { id in
+                guard let size = item.size, let t = byID[id] else { return true }
+                return (try? url(for: t).resourceValues(forKeys: [.fileSizeKey]).fileSize) == size
+            }) {
                 convert(copy, to: link.id, path: path)
+                copies[name]?.removeAll { $0 == copy }
                 converted += 1
                 byFolder[dir, default: []].append(copy)
                 continue
             }
-            if Self.isCloudOnly(file) {
-                byFolder[dir, default: []].append(addPlaceholder(at: file, link: link.id, path: path))
-                added += 1
-                continue
-            }
-            if let id = await addTrack(at: file, link: link.id, path: path) {
-                added += 1
-                byFolder[dir, default: []].append(id)
-            } else {
-                failed += 1
-            }
+            // Added instantly from the file name; real tags are read right after (or on first play).
+            let guess = Self.nameTags(item.url)
+            let t = Track(id: UUID(), link: link.id, path: path, title: guess.title,
+                          artist: guess.artist ?? "Unknown Artist", album: "Unknown Album",
+                          duration: 0, hasArtwork: false, added: Date(), needsTags: true)
+            fresh.append(t)
+            known[path] = t.id
+            byFolder[dir, default: []].append(t.id)
+            added += 1
+        }
+        if !fresh.isEmpty {
+            tracks.append(contentsOf: fresh)
+            for t in fresh { byID[t.id] = t }
         }
         // Songs whose files are gone from the folder.
         let gone = Set(tracks.filter { $0.link == link.id && !seen.contains($0.path) }.map(\.id))
@@ -365,12 +373,57 @@ final class Library: ObservableObject {
         playlists.removeAll { $0.folderKey?.hasPrefix(link.id.uuidString + "/") == true && !liveKeys.contains($0.folderKey ?? "") }
         reindex()
         save()
+        if added > 0 { startFillingTags() }
         guard announce || added > 0 || !gone.isEmpty else { return "" }
         var parts = ["\(link.name): \(seen.count) songs linked"]
         if converted > 0 { parts.append("\(converted) copies freed") }
-        if failed > 0 { parts.append("\(failed) unreadable") }
         if made > 0 { parts.append(made == 1 ? "1 playlist" : "\(made) playlists") }
         return parts.joined(separator: ", ")
+    }
+
+    private struct ScanItem: Sendable {
+        let url: URL
+        let path: String
+        let size: Int?
+    }
+
+    /// Lists the audio files under a linked folder (runs off the main thread).
+    nonisolated private static func scan(_ root: URL) -> [ScanItem]? {
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: root.path, isDirectory: &isDir), isDir.boolValue else { return nil }
+        let rootPath = root.standardizedFileURL.path
+        return audioFiles(in: root).map { file in
+            let p = file.standardizedFileURL.path
+            let path = p.hasPrefix(rootPath + "/") ? String(p.dropFirst(rootPath.count + 1)) : file.lastPathComponent
+            let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize
+            return ScanItem(url: file, path: path, size: size ?? nil)
+        }
+    }
+
+    private var filling = false
+
+    /// Reads real tags for songs added by file name, in the background, skipping ones
+    /// that aren't downloaded (those are read when they first play).
+    private func startFillingTags() {
+        guard !filling else { return }
+        filling = true
+        Task { @MainActor in
+            defer {
+                filling = false
+                if progress?.hasPrefix("Reading") == true { progress = nil }
+                save()
+            }
+            let pending = tracks.filter { $0.needsTags == true }.map { ($0.id, url(for: $0)) }
+            var done = 0
+            for (id, fileURL) in pending {
+                done += 1
+                let cloud = await Task.detached { Self.isCloudOnly(fileURL) }.value
+                if cloud { continue }
+                if pending.count > 5, !importing { progress = "Reading tags \(done)/\(pending.count)…" }
+                await fillTags(id, saveNow: false)
+                if done % 25 == 0 { save() }
+            }
+        }
     }
 
     private func rel(_ file: URL, _ rootPath: String) -> String {
@@ -427,7 +480,7 @@ final class Library: ObservableObject {
 
     // MARK: M3U playlists (e.g. exported from Flacbox)
 
-    static let playlistExtensions: Set<String> = ["m3u", "m3u8"]
+    nonisolated static let playlistExtensions: Set<String> = ["m3u", "m3u8"]
 
     private struct M3UEntry {
         var path: String
@@ -567,9 +620,9 @@ final class Library: ObservableObject {
         }
     }
 
-    private static func audioFiles(in url: URL) -> [URL] { files(in: url, matching: audioExtensions) }
+    nonisolated private static func audioFiles(in url: URL) -> [URL] { files(in: url, matching: audioExtensions) }
 
-    private static func files(in url: URL, matching extensions: Set<String>) -> [URL] {
+    nonisolated private static func files(in url: URL, matching extensions: Set<String>) -> [URL] {
         var isDir: ObjCBool = false
         let exists = FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir)
         // A missing path is usually an iCloud file not downloaded yet; the copy fetches it.
@@ -693,7 +746,7 @@ final class Library: ObservableObject {
     }
 
     /// Fills in tags for a song added from its file name (call once it's downloaded).
-    func fillTags(_ id: UUID) async {
+    func fillTags(_ id: UUID, saveNow: Bool = true) async {
         guard let t = byID[id], t.needsTags == true, let tags = await readTags(url(for: t)),
               let i = tracks.firstIndex(where: { $0.id == id }) else { return }
         tracks[i].title = tags.title
@@ -703,7 +756,7 @@ final class Library: ObservableObject {
         tracks[i].hasArtwork = saveArt(tags.art, for: id)
         tracks[i].needsTags = nil
         byID[id] = tracks[i]
-        save()
+        if saveNow { save() }
     }
 
     /// Length from the opened audio file, so seeking works before tags are read.
