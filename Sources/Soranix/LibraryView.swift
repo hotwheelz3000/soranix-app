@@ -51,7 +51,7 @@ struct TrackMenu: View {
         Button { player.enqueue(ids) } label: { Label("Add to Queue", systemImage: "text.append") }
         Button { ui.addToPlaylist = .init(trackIDs: ids) } label: { Label("Add to Playlist…", systemImage: "music.note.list") }
         if allowDelete {
-            Button(role: .destructive) { confirmDelete = ids } label: { Label("Delete from Soranix", systemImage: "trash") }
+            Button(role: .destructive) { confirmDelete = ids } label: { Label("Remove from Soranix", systemImage: "trash") }
         }
     }
 }
@@ -93,7 +93,7 @@ struct LibraryView: View {
         }
         .confirmationDialog(deleteTitle, isPresented: Binding(get: { confirmDelete != nil }, set: { if !$0 { confirmDelete = nil } }),
                             titleVisibility: .visible) {
-            Button("Delete", role: .destructive) {
+            Button("Remove", role: .destructive) {
                 if let ids = confirmDelete {
                     player.forget(Set(ids))
                     library.remove(Set(ids))
@@ -105,15 +105,21 @@ struct LibraryView: View {
                 confirmDelete = nil
             }
         } message: {
-            Text(confirmDelete?.count == 1
-                 ? "Removes Soranix's copy. The original in Files isn't touched."
-                 : "Removes Soranix's copies. The originals in Files aren't touched.")
+            Text(deleteMessage)
         }
     }
 
     private var deleteTitle: String {
         let n = confirmDelete?.count ?? 0
-        return n == 1 ? "Delete this song?" : "Delete \(n) songs?"
+        return n == 1 ? "Remove this song?" : "Remove \(n) songs?"
+    }
+
+    private var deleteMessage: String {
+        let ids = confirmDelete ?? []
+        if ids.allSatisfy({ library.isLinked($0) }) {
+            return "Your files in Files aren't touched."
+        }
+        return "Linked songs stay in Files. Older copies Soranix made are deleted."
     }
 
     private var header: some View {
@@ -180,7 +186,7 @@ struct LibraryView: View {
                     .onTapGesture { player.play(tracks, startAt: i) }
                     .contextMenu { TrackMenu(ids: [t.id], confirmDelete: $confirmDelete) }
                     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                        Button(role: .destructive) { confirmDelete = [t.id] } label: { Label("Delete", systemImage: "trash") }
+                        Button(role: .destructive) { confirmDelete = [t.id] } label: { Label("Remove", systemImage: "trash") }
                         Button { player.enqueue([t.id]) } label: { Label("Queue", systemImage: "text.append") }
                             .tint(Skin.selection)
                     }
@@ -188,7 +194,7 @@ struct LibraryView: View {
             }
         }
         .classicList()
-        .refreshable { await library.scanDocuments() }
+        .refreshable { await library.refresh() }
     }
 
     private func groupList(_ groups: [(String, String, [Track])]) -> some View {
@@ -220,7 +226,7 @@ struct LibraryView: View {
             }
         }
         .classicList()
-        .refreshable { await library.scanDocuments() }
+        .refreshable { await library.refresh() }
     }
 
     private var emptyState: some View {
@@ -228,7 +234,7 @@ struct LibraryView: View {
             Text("NO MUSIC YET")
                 .font(Skin.mono(16, .bold))
                 .foregroundStyle(Skin.green)
-            Text("Tap + ADD to import songs or a whole folder from the Files app (iCloud too).\n\nYou can also copy music into\nOn My iPhone > Soranix\nwith the Files app or Finder.")
+            Text("Tap + ADD to link songs or a whole folder from the Files app (iCloud too). Songs play from where they are; nothing is copied.")
                 .font(Skin.mono(12))
                 .foregroundStyle(Skin.green.opacity(0.8))
                 .multilineTextAlignment(.center)
@@ -242,6 +248,9 @@ struct LibraryView: View {
     private var footer: some View {
         HStack {
             Text("\(library.tracks.count) SONGS")
+            Button("FOLDERS") { ui.showFolders = true }
+                .font(Skin.mono(10, .bold))
+                .foregroundStyle(Skin.green)
             Spacer()
             if library.importing { ProgressView().controlSize(.mini).tint(Skin.green) }
             Text(BuildInfo.label)

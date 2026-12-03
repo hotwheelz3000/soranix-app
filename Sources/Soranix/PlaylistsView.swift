@@ -213,3 +213,86 @@ struct PlaylistPicker: View {
         }
     }
 }
+
+/// Linked folders: song counts, rescan, unlink.
+struct FoldersView: View {
+    @EnvironmentObject private var library: Library
+    @EnvironmentObject private var player: Player
+    @EnvironmentObject private var ui: UIState
+    @Environment(\.dismiss) private var dismiss
+    @State private var confirmUnlink: MusicLink?
+
+    var body: some View {
+        ZStack {
+            Skin.desktop.ignoresSafeArea()
+            ClassicWindow(title: "Linked Folders") {
+                VStack(spacing: 6) {
+                    let folders = library.links.filter(\.isFolder)
+                    if folders.isEmpty {
+                        Text("No linked folders.\nUse + ADD > Folder.")
+                            .font(Skin.mono(12))
+                            .foregroundStyle(Skin.green.opacity(0.8))
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .lcd()
+                    } else {
+                        List {
+                            ForEach(folders) { link in
+                                HStack {
+                                    Image(systemName: "folder.fill")
+                                    Text(link.name).lineLimit(1)
+                                    Spacer()
+                                    Text("\(library.songCount(link))")
+                                }
+                                .font(Skin.mono(14))
+                                .foregroundStyle(Skin.green)
+                                .padding(.vertical, 6)
+                                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                    Button(role: .destructive) { confirmUnlink = link } label: { Label("Unlink", systemImage: "link") }
+                                }
+                                .contextMenu {
+                                    Button(role: .destructive) { confirmUnlink = link } label: { Label("Unlink", systemImage: "link") }
+                                }
+                                .classicRow()
+                            }
+                        }
+                        .classicList()
+                        .refreshable { await library.refresh() }
+                    }
+                    Text("Songs play from these folders; nothing is copied. New songs you put in a folder show up when Soranix opens or when you pull down.")
+                        .font(Skin.mono(10))
+                        .foregroundStyle(Skin.label)
+                    HStack(spacing: 4) {
+                        Button("+ FOLDER") {
+                            dismiss()
+                            Task { @MainActor in
+                                try? await Task.sleep(for: .milliseconds(400))
+                                ui.importer = .folder
+                            }
+                        }
+                        .buttonStyle(.classic)
+                        Button("RESCAN") { Task { await library.refresh() } }.buttonStyle(.classic)
+                        Spacer()
+                        Button("DONE") { dismiss() }.buttonStyle(.classic)
+                    }
+                }
+                .padding(6)
+            }
+            .padding(10)
+        }
+        .confirmationDialog("Unlink \(confirmUnlink?.name ?? "")?",
+                            isPresented: Binding(get: { confirmUnlink != nil }, set: { if !$0 { confirmUnlink = nil } }),
+                            titleVisibility: .visible) {
+            Button("Unlink", role: .destructive) {
+                if let link = confirmUnlink {
+                    let ids = Set(library.tracks.filter { $0.link == link.id }.map(\.id))
+                    player.forget(ids)
+                    library.unlink(link.id)
+                }
+                confirmUnlink = nil
+            }
+        } message: {
+            Text("Its songs and playlists leave Soranix. The folder and files stay in Files.")
+        }
+    }
+}

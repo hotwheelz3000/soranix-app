@@ -6,7 +6,10 @@ import UniformTypeIdentifiers
 
 struct Track: Codable, Identifiable, Hashable {
     var id: UUID
-    /// Path relative to the app's Documents folder.
+    /// Linked folder or file this song plays from; nil for a copy inside Soranix.
+    var link: UUID?
+    /// Copies: path relative to Documents. Linked: path inside the linked folder
+    /// (empty for a single linked file).
     var path: String
     var title: String
     var artist: String
@@ -20,11 +23,25 @@ struct Playlist: Codable, Identifiable, Hashable {
     var id: UUID
     var name: String
     var trackIDs: [UUID]
+    /// Set for playlists that mirror a linked folder ("<link id>/<subfolder>").
+    var folderKey: String?
+}
+
+/// A folder (or single file) in Files that Soranix plays from directly, kept with
+/// a bookmark so access survives app restarts.
+struct MusicLink: Codable, Identifiable, Hashable {
+    var id: UUID
+    var name: String
+    var bookmark: Data
+    var isFolder: Bool
+    /// Songs the user removed from Soranix; rescans skip them.
+    var hidden: [String] = []
 }
 
 private struct LibraryFile: Codable {
     var tracks: [Track]
     var playlists: [Playlist]
+    var links: [MusicLink]?
 }
 
 /// Songs live in Documents/Music (visible in the Files app under "On My iPhone >
@@ -34,6 +51,9 @@ final class Library: ObservableObject {
     @Published private(set) var tracks: [Track] = []
     @Published var playlists: [Playlist] = []
     @Published private(set) var importing = false
+    @Published private(set) var links: [MusicLink] = []
+    /// Shown while an import or rescan runs ("Adding 23/98…").
+    @Published private(set) var progress: String?
     @Published var message: String?
 
     static let audioExtensions: Set<String> = ["mp3", "m4a", "aac", "flac", "wav", "aif", "aiff", "caf", "alac", "mp4"]
@@ -45,6 +65,8 @@ final class Library: ObservableObject {
     private let dbURL: URL
     private var byID: [UUID: Track] = [:]
     private var scanning = false
+    /// Resolved, security-scoped URLs of linked folders/files (kept open while the app runs).
+    private var linkRoots: [UUID: URL] = [:]
     private var artCache = NSCache<NSUUID, UIImage>()
 
     init() {
@@ -65,7 +87,17 @@ final class Library: ObservableObject {
 
     func track(_ id: UUID) -> Track? { byID[id] }
 
-    func url(for track: Track) -> URL { documents.appendingPathComponent(track.path) }
+    func url(for track: Track) -> URL {
+        guard let link = track.link else { return documents.appendingPathComponent(track.path) }
+        guard let root = linkRoots[link] else { return documents.appendingPathComponent("missing/" + track.path) }
+        return track.path.isEmpty ? root : root.appendingPathComponent(track.path)
+    }
+
+    func fileName(_ track: Track) -> String { url(for: track).lastPathComponent }
+
+    func isLinked(_ id: UUID) -> Bool { byID[id]?.link != nil }
+
+    func songCount(_ link: MusicLink) -> Int { tracks.filter { $0.link == link.id }.count }
 
     func artwork(for track: Track) -> UIImage? {
         guard track.hasArtwork else { return nil }
@@ -111,11 +143,13 @@ final class Library: ObservableObject {
               let file = try? JSONDecoder().decode(LibraryFile.self, from: data) else { return }
         tracks = file.tracks
         playlists = file.playlists
+        links = file.links ?? []
+        for link in links { resolve(link) }
         reindex()
     }
 
     func save() {
-        let file = LibraryFile(tracks: tracks, playlists: playlists)
+        let file = LibraryFile(tracks: tracks, playlists: playlists, links: links)
         if let data = try? JSONEncoder().encode(file) {
             try? data.write(to: dbURL, options: .atomic)
         }
@@ -127,113 +161,262 @@ final class Library: ObservableObject {
 
     // MARK: importing
 
-    /// Brings picked songs (or every audio file inside picked folders) into Documents/Music.
-    /// `move` is for files the picker already copied into the app's temp folder.
-    /// Everything else is read through NSFileCoordinator, which downloads iCloud
-    /// files that aren't on the phone yet.
-    func importItems(_ urls: [URL], move: Bool = false) async {
-        guard !urls.isEmpty else { return }
+    /// Adds picked songs, folders and .m3u playlists. Songs and folders are linked where
+    /// they are (no copies); files iOS already handed to the app (Inbox) are kept inside.
+    func importItems(_ urls: [URL]) async {
+        guard !urls.isEmpty, !importing else { return }
         importing = true
-        defer { importing = false }
-        var files: [URL] = []
+        defer {
+            importing = false
+            progress = nil
+        }
+        var notes: [String] = []
         var lists: [URL] = []
-        var scoped: [URL] = []
+        var songs: [URL] = []
         for url in urls {
-            if url.startAccessingSecurityScopedResource() { scoped.append(url) }
-            files.append(contentsOf: Self.audioFiles(in: url))
-            lists.append(contentsOf: Self.files(in: url, matching: Self.playlistExtensions))
-        }
-        if files.isEmpty, !lists.isEmpty {
-            // Just playlists: match them to songs already in Soranix.
-            var notes: [String] = []
-            for list in lists { notes.append(await importPlaylist(list, local: move)) }
-            if move { lists.forEach { try? FileManager.default.removeItem(at: $0) } }
-            scoped.forEach { $0.stopAccessingSecurityScopedResource() }
-            message = notes.joined(separator: "\n")
-            return
-        }
-        if !files.isEmpty {
-            message = files.count == 1 ? "Importing 1 song…" : "Importing \(files.count) songs…"
+            let scoped = url.startAccessingSecurityScopedResource()
+            let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? url.hasDirectoryPath
+            if isDir {
+                if let link = makeLink(for: url, isFolder: true) {
+                    notes.append(await sync(link, announce: true))
+                }
+            } else if Self.playlistExtensions.contains(url.pathExtension.lowercased()) {
+                lists.append(url)
+                continue
+            } else if Self.audioExtensions.contains(url.pathExtension.lowercased()) {
+                songs.append(url)
+                continue
+            }
+            if scoped, !isDir { url.stopAccessingSecurityScopedResource() }
         }
         var added = 0
-        var reused = 0
         var failed: [String] = []
-        // Songs by the folder they came from, for folder playlists.
-        var folderSongs: [URL: [UUID]] = [:]
-        let pickedFolders = urls.filter { $0.hasDirectoryPath }
-        for src in files {
-            // Already imported (same file name and size): reuse it instead of copying again.
-            if let existing = existingTrack(matching: src) {
-                reused += 1
-                folderSongs[src.deletingLastPathComponent().standardizedFileURL, default: []].append(existing)
-                continue
-            }
-            let dest = uniqueDestination(for: src.lastPathComponent)
-            do {
-                if move {
-                    try FileManager.default.moveItem(at: src, to: dest)
-                } else {
-                    try await Task.detached { try Self.coordinatedCopy(from: src, to: dest) }.value
-                }
-            } catch {
-                failed.append(src.lastPathComponent)
-                continue
-            }
-            if let id = await addTrack(at: dest) {
-                added += 1
-                folderSongs[src.deletingLastPathComponent().standardizedFileURL, default: []].append(id)
-            } else {
-                try? FileManager.default.removeItem(at: dest)
-                failed.append(src.lastPathComponent)
-            }
+        for (i, url) in songs.enumerated() {
+            if songs.count > 1 { progress = "Adding \(i + 1)/\(songs.count)…" }
+            if await addSingle(url) { added += 1 } else { failed.append(url.lastPathComponent) }
         }
-        // Playlists picked along with songs (or found in a folder) go after the songs,
-        // so they can match the songs just added.
-        var notes: [String] = []
-        for list in lists { notes.append(await importPlaylist(list, local: move)) }
-        if move { lists.forEach { try? FileManager.default.removeItem(at: $0) } }
-        scoped.forEach { $0.stopAccessingSecurityScopedResource() }
-        finishImport(added: added)
-        // Each picked folder (and each folder inside it) that holds songs becomes a playlist.
-        if !pickedFolders.isEmpty {
-            var made: [String] = []
-            for (folder, ids) in folderSongs.sorted(by: { $0.key.path < $1.key.path }) where !ids.isEmpty {
-                let name = folder.lastPathComponent
-                if let i = playlists.firstIndex(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
-                    playlists[i].trackIDs = ids
-                } else {
-                    playlists.append(Playlist(id: UUID(), name: name, trackIDs: ids))
-                }
-                made.append(name)
-            }
-            if !made.isEmpty {
-                save()
-                let list = made.count == 1 ? "playlist \(made[0])" : "\(made.count) playlists"
-                notes.append("Made \(list)" + (reused > 0 ? " (\(reused) songs were already here)" : ""))
-            }
+        if added > 0 { notes.insert(added == 1 ? "Added 1 song" : "Added \(added) songs", at: 0) }
+        for list in lists {
+            notes.append(await importPlaylist(list))
+            list.stopAccessingSecurityScopedResource()
         }
-        if !notes.isEmpty, failed.isEmpty {
-            message = ([added > 0 ? "Added \(added) songs" : nil].compactMap { $0 } + notes).joined(separator: "\n")
-            return
-        }
-        if files.isEmpty {
-            message = "No audio files found"
-        } else if let first = failed.first {
+        reindex()
+        save()
+        if let first = failed.first {
             let more = failed.count > 1 ? " (+\(failed.count - 1) more)" : ""
-            message = (added > 0 ? "Added \(added). " : "") + "Couldn't read \(first)\(more)"
+            notes.append("Couldn't read \(first)\(more)")
+        }
+        message = notes.isEmpty ? "No audio files found" : notes.joined(separator: "\n")
+    }
+
+    /// One song: linked in place, or moved in if iOS already copied it into the app.
+    private func addSingle(_ url: URL) async -> Bool {
+        if isInsideApp(url) {
+            // Already in Soranix's own folder: just add it.
+            let docs = documents.standardizedFileURL.resolvingSymlinksInPath().path + "/"
+            if url.standardizedFileURL.resolvingSymlinksInPath().path.hasPrefix(docs) {
+                return await addTrack(at: url) != nil
+            }
+            let dest = uniqueDestination(for: url.lastPathComponent)
+            guard (try? FileManager.default.moveItem(at: url, to: dest)) != nil else { return false }
+            return await addTrack(at: dest) != nil
+        }
+        guard let link = makeLink(for: url, isFolder: false) else { return false }
+        if tracks.contains(where: { $0.link == link.id }) { return true }
+        if let copy = localCopy(matching: url) {
+            convert(copy, to: link.id, path: "")
+            return true
+        }
+        await ensureLocal(url)
+        if await addTrack(at: url, link: link.id, path: "") != nil { return true }
+        dropLink(link.id)
+        return false
+    }
+
+    private func isInsideApp(_ url: URL) -> Bool {
+        let path = url.standardizedFileURL.resolvingSymlinksInPath().path
+        let home = URL(fileURLWithPath: NSHomeDirectory()).standardizedFileURL.resolvingSymlinksInPath().path
+        return path.hasPrefix(home + "/")
+    }
+
+    // MARK: links
+
+    /// Makes (or reuses) a bookmark for a picked folder or file. Call while it's being accessed.
+    private func makeLink(for url: URL, isFolder: Bool) -> MusicLink? {
+        let path = url.standardizedFileURL.path
+        if let existing = links.first(where: { linkRoots[$0.id]?.standardizedFileURL.path == path }) {
+            return existing
+        }
+        guard let data = try? url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil) else {
+            return nil
+        }
+        let link = MusicLink(id: UUID(), name: url.lastPathComponent, bookmark: data, isFolder: isFolder)
+        links.append(link)
+        linkRoots[link.id] = url
+        save()
+        return link
+    }
+
+    private func resolve(_ link: MusicLink) {
+        var stale = false
+        guard let url = try? URL(resolvingBookmarkData: link.bookmark, options: [], relativeTo: nil,
+                                 bookmarkDataIsStale: &stale) else { return }
+        _ = url.startAccessingSecurityScopedResource()
+        linkRoots[link.id] = url
+        if stale, let fresh = try? url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil),
+           let i = links.firstIndex(where: { $0.id == link.id }) {
+            links[i].bookmark = fresh
         }
     }
 
-    /// A song already in the library with the same original file name and size.
-    private func existingTrack(matching src: URL) -> UUID? {
+    private func dropLink(_ id: UUID) {
+        linkRoots[id]?.stopAccessingSecurityScopedResource()
+        linkRoots[id] = nil
+        links.removeAll { $0.id == id }
+    }
+
+    /// Unlinks a folder: its songs and folder playlists leave Soranix; the files stay in Files.
+    func unlink(_ id: UUID) {
+        let ids = Set(tracks.filter { $0.link == id }.map(\.id))
+        playlists.removeAll { $0.folderKey?.hasPrefix(id.uuidString) == true }
+        remove(ids, deleteFiles: false, rememberHidden: false)
+        dropLink(id)
+        save()
+    }
+
+    /// Rescans a linked folder: adds new songs, drops ones that are gone, and updates
+    /// one playlist per folder that holds songs. Returns a line for the toast.
+    @discardableResult
+    func sync(_ link: MusicLink, announce: Bool) async -> String {
+        guard link.isFolder, let root = linkRoots[link.id] else { return "\(link.name): can't open folder" }
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: root.path, isDirectory: &isDir), isDir.boolValue else {
+            return "\(link.name): folder not found"
+        }
+        let rootPath = root.standardizedFileURL.path
+        let files = Self.audioFiles(in: root)
+        var known: [String: UUID] = [:]
+        for t in tracks where t.link == link.id { known[t.path] = t.id }
+        let hidden = Set(links.first(where: { $0.id == link.id })?.hidden ?? [])
+        var seen = Set<String>()
+        var byFolder: [String: [UUID]] = [:]
+        var added = 0
+        var converted = 0
+        var failed = 0
+        let newCount = files.filter { !hidden.contains(rel($0, rootPath)) && known[rel($0, rootPath)] == nil }.count
+        var done = 0
+        for file in files {
+            let path = rel(file, rootPath)
+            if hidden.contains(path) { continue }
+            seen.insert(path)
+            let dir = (path as NSString).deletingLastPathComponent
+            if let id = known[path] {
+                byFolder[dir, default: []].append(id)
+                continue
+            }
+            done += 1
+            if announce || newCount > 3 { progress = "Adding \(done)/\(newCount)…" }
+            if let copy = localCopy(matching: file) {
+                convert(copy, to: link.id, path: path)
+                converted += 1
+                byFolder[dir, default: []].append(copy)
+                continue
+            }
+            await ensureLocal(file)
+            if let id = await addTrack(at: file, link: link.id, path: path) {
+                added += 1
+                byFolder[dir, default: []].append(id)
+            } else {
+                failed += 1
+            }
+        }
+        // Songs whose files are gone from the folder.
+        let gone = Set(tracks.filter { $0.link == link.id && !seen.contains($0.path) }.map(\.id))
+        if !gone.isEmpty { remove(gone, deleteFiles: false, rememberHidden: false) }
+
+        // One playlist per folder, in file order.
+        var made = 0
+        for (dir, ids) in byFolder where !ids.isEmpty {
+            let key = link.id.uuidString + "/" + dir
+            let name = dir.isEmpty ? link.name : (dir as NSString).lastPathComponent
+            if let i = playlists.firstIndex(where: { $0.folderKey == key }) {
+                // Keep the user's order; drop songs that left, add new ones at the end.
+                let current = playlists[i].trackIDs
+                if Set(current) != Set(ids) {
+                    let keep = current.filter { ids.contains($0) }
+                    playlists[i].trackIDs = keep + ids.filter { !keep.contains($0) }
+                }
+            } else if let i = playlists.firstIndex(where: { $0.folderKey == nil && $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
+                playlists[i].trackIDs = ids
+                playlists[i].folderKey = key
+                made += 1
+            } else {
+                playlists.append(Playlist(id: UUID(), name: name, trackIDs: ids, folderKey: key))
+                made += 1
+            }
+        }
+        let liveKeys = Set(byFolder.keys.map { link.id.uuidString + "/" + $0 })
+        playlists.removeAll { $0.folderKey?.hasPrefix(link.id.uuidString + "/") == true && !liveKeys.contains($0.folderKey ?? "") }
+        reindex()
+        save()
+        guard announce || added > 0 || !gone.isEmpty else { return "" }
+        var parts = ["\(link.name): \(seen.count) songs linked"]
+        if converted > 0 { parts.append("\(converted) copies freed") }
+        if failed > 0 { parts.append("\(failed) unreadable") }
+        if made > 0 { parts.append(made == 1 ? "1 playlist" : "\(made) playlists") }
+        return parts.joined(separator: ", ")
+    }
+
+    private func rel(_ file: URL, _ rootPath: String) -> String {
+        let p = file.standardizedFileURL.path
+        return p.hasPrefix(rootPath + "/") ? String(p.dropFirst(rootPath.count + 1)) : file.lastPathComponent
+    }
+
+    /// A song Soranix copied in earlier with the same file name and size.
+    private func localCopy(matching src: URL) -> UUID? {
         let name = src.lastPathComponent.lowercased()
         let srcSize = (try? src.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? nil
-        for t in tracks where (t.path as NSString).lastPathComponent.lowercased() == name {
-            guard let srcSize else { return t.id }
+        for t in tracks where t.link == nil && (t.path as NSString).lastPathComponent.lowercased() == name {
             let size = try? url(for: t).resourceValues(forKeys: [.fileSizeKey]).fileSize
-            if size == srcSize { return t.id }
+            if srcSize == nil || size == srcSize { return t.id }
         }
         return nil
+    }
+
+    /// Points an earlier copy at the original file and deletes the copy (playlists keep it).
+    private func convert(_ id: UUID, to link: UUID, path: String) {
+        guard let i = tracks.firstIndex(where: { $0.id == id }) else { return }
+        let old = url(for: tracks[i])
+        tracks[i].link = link
+        tracks[i].path = path
+        byID[id] = tracks[i]
+        try? FileManager.default.removeItem(at: old)
+    }
+
+    /// Downloads an iCloud file that isn't on the phone yet (no-op if it is).
+    func ensureLocal(_ url: URL) async {
+        if FileManager.default.fileExists(atPath: url.path) { return }
+        await Task.detached {
+            var err: NSError?
+            NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &err) { _ in }
+        }.value
+    }
+
+    /// Runs when the app opens and on pull-to-refresh.
+    func refresh() async {
+        guard !importing, !scanning else { return }
+        scanning = true
+        defer {
+            scanning = false
+            progress = nil
+        }
+        await scanDocuments()
+        var notes: [String] = []
+        for link in links where link.isFolder {
+            let note = await sync(link, announce: false)
+            if !note.isEmpty { notes.append(note) }
+        }
+        if !notes.isEmpty { message = notes.joined(separator: "\n") }
     }
 
     // MARK: M3U playlists (e.g. exported from Flacbox)
@@ -248,7 +431,8 @@ final class Library: ObservableObject {
 
     /// Makes (or refreshes) a playlist named after the .m3u file, using songs already in
     /// the library. Returns a one-line result for the toast.
-    private func importPlaylist(_ url: URL, local: Bool) async -> String {
+    private func importPlaylist(_ url: URL) async -> String {
+        let local = isInsideApp(url)
         let name = url.deletingPathExtension().lastPathComponent
         let data: Data?
         if local {
@@ -275,7 +459,7 @@ final class Library: ObservableObject {
         var byTitle: [String: UUID] = [:]
         var titleCount: [String: Int] = [:]
         for t in tracks {
-            let file = (t.path as NSString).lastPathComponent
+            let file = fileName(t)
             byFile[key(file)] = t.id
             byFile[key((file as NSString).deletingPathExtension)] = byFile[key((file as NSString).deletingPathExtension)] ?? t.id
             byArtistTitle[key(t.artist) + "\u{1}" + key(t.title)] = t.id
@@ -355,13 +539,8 @@ final class Library: ObservableObject {
     }
 
     /// Picks up audio files dropped into the app's folder with the Files app or Finder.
-    func scanDocuments() async {
-        // Closing the Files picker makes the app active again, which starts a scan
-        // while the import is still copying; let the import handle those files.
-        guard !importing, !scanning else { return }
-        scanning = true
-        defer { scanning = false }
-        let known = Set(tracks.map(\.path))
+    private func scanDocuments() async {
+        let known = Set(tracks.filter { $0.link == nil }.map(\.path))
         var added = 0
         for url in Self.audioFiles(in: documents) {
             let rel = relativePath(url)
@@ -369,8 +548,8 @@ final class Library: ObservableObject {
             if await addTrack(at: url) != nil { added += 1 }
         }
         // Forget songs whose files were removed outside the app.
-        let missing = tracks.filter { !FileManager.default.fileExists(atPath: url(for: $0).path) }
-        if !missing.isEmpty { remove(Set(missing.map(\.id)), deleteFiles: false) }
+        let missing = tracks.filter { $0.link == nil && !FileManager.default.fileExists(atPath: url(for: $0).path) }
+        if !missing.isEmpty { remove(Set(missing.map(\.id)), deleteFiles: false, rememberHidden: false) }
         finishImport(added: added)
     }
 
@@ -427,9 +606,9 @@ final class Library: ObservableObject {
     }
 
     @discardableResult
-    private func addTrack(at url: URL) async -> UUID? {
-        let rel = relativePath(url)
-        if let existing = tracks.first(where: { $0.path == rel }) { return existing.id }
+    private func addTrack(at url: URL, link: UUID? = nil, path: String? = nil) async -> UUID? {
+        let rel = path ?? relativePath(url)
+        if let existing = tracks.first(where: { $0.link == link && $0.path == rel }) { return existing.id }
         let asset = AVURLAsset(url: url)
         var seconds = (try? await asset.load(.duration)).map(CMTimeGetSeconds) ?? 0
         if !seconds.isFinite || seconds <= 0, let f = try? AVAudioFile(forReading: url) {
@@ -467,7 +646,7 @@ final class Library: ObservableObject {
                 hasArt = true
             }
         }
-        let track = Track(id: id, path: rel, title: title ?? fileName,
+        let track = Track(id: id, link: link, path: rel, title: title ?? fileName,
                           artist: artist ?? "Unknown Artist", album: album ?? "Unknown Album",
                           duration: seconds, hasArtwork: hasArt, added: Date())
         tracks.append(track)
@@ -485,10 +664,22 @@ final class Library: ObservableObject {
 
     // MARK: editing
 
-    func remove(_ ids: Set<UUID>, deleteFiles: Bool = true) {
+    /// Removes songs from Soranix. Copies inside Soranix are deleted; linked files are
+    /// never touched (they're remembered so a rescan doesn't bring them back).
+    func remove(_ ids: Set<UUID>, deleteFiles: Bool = true, rememberHidden: Bool = true) {
         for id in ids {
             guard let t = byID[id] else { continue }
-            if deleteFiles { try? FileManager.default.removeItem(at: url(for: t)) }
+            if let link = t.link {
+                if rememberHidden, let i = links.firstIndex(where: { $0.id == link }) {
+                    if links[i].isFolder {
+                        links[i].hidden.append(t.path)
+                    } else {
+                        dropLink(link)
+                    }
+                }
+            } else if deleteFiles {
+                try? FileManager.default.removeItem(at: url(for: t))
+            }
             try? FileManager.default.removeItem(at: artworkFolder.appendingPathComponent(id.uuidString + ".jpg"))
             artCache.removeObject(forKey: id as NSUUID)
         }

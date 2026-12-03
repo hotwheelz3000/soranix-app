@@ -1,1 +1,1 @@
-+ ADD > Folder now turns each folder of songs into a playlist named after the folder (pick Flacbox > Music to get all your Flacbox playlist folders). Importing a folder again updates its playlist without copying songs twice.
+No more copies: + ADD links songs and folders where they are and plays them from there. Linked folders rescan when the app opens, and each folder is a playlist. Songs copied in by older versions switch to the original and the copy is deleted. FOLDERS under the library lists linked folders.

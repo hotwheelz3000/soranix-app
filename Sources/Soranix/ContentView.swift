@@ -39,10 +39,14 @@ struct ContentView: View {
         .overlay(alignment: .bottom) { Toast() }
         .sheet(item: $ui.importer) { kind in
             DocumentPicker(folder: kind == .folder) { urls in
-                // Songs come back as finished copies (iCloud ones downloaded by iOS).
-                Task { await library.importItems(urls, move: kind == .songs) }
+                // Linked in place, not copied.
+                Task { await library.importItems(urls) }
             }
             .ignoresSafeArea()
+        }
+        .sheet(isPresented: $ui.showFolders) {
+            FoldersView()
+                .presentationDetents([.medium, .large])
         }
         .sheet(item: $ui.addToPlaylist) { req in
             PlaylistPicker(trackIDs: req.trackIDs)
@@ -63,8 +67,7 @@ struct ContentView: View {
     }
 }
 
-/// Apple's Files picker. Songs use copy mode, so iOS downloads iCloud songs and hands
-/// over a local copy; folders open in place and the import downloads each song.
+/// Apple's Files picker, in open-in-place mode so Soranix can link to the originals.
 struct DocumentPicker: UIViewControllerRepresentable {
     let folder: Bool
     let onPick: ([URL]) -> Void
@@ -76,7 +79,7 @@ struct DocumentPicker: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
         let picker = folder
             ? UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
-            : UIDocumentPickerViewController(forOpeningContentTypes: Self.songTypes, asCopy: true)
+            : UIDocumentPickerViewController(forOpeningContentTypes: Self.songTypes, asCopy: false)
         picker.allowsMultipleSelection = true
         picker.delegate = context.coordinator
         return picker
@@ -101,7 +104,15 @@ struct Toast: View {
     @EnvironmentObject private var library: Library
 
     var body: some View {
-        if let msg = library.message {
+        if let busy = library.progress {
+            Text(busy)
+                .font(Skin.mono(13))
+                .foregroundStyle(Skin.green)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .lcd()
+                .padding(.bottom, 24)
+        } else if let msg = library.message {
             Text(msg)
                 .font(Skin.mono(13))
                 .foregroundStyle(Skin.green)

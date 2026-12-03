@@ -252,14 +252,24 @@ final class Player: ObservableObject {
 
     // MARK: loading
 
-    private func load(_ id: UUID, autoplay: Bool, at seconds: Double = 0) {
+    private func load(_ id: UUID, autoplay: Bool, at seconds: Double = 0, fetched: Bool = false) {
         guard let track = library.track(id) else {
             // Song is gone; skip it.
             if let i = queue.firstIndex(of: id) { removeFromQueue(at: IndexSet(integer: i)) }
             return
         }
+        let fileURL = library.url(for: track)
+        if !fetched, !FileManager.default.fileExists(atPath: fileURL.path) {
+            // Linked iCloud song that isn't on the phone: download it, then play.
+            library.message = "Downloading \(track.title)…"
+            Task { @MainActor in
+                await self.library.ensureLocal(fileURL)
+                self.load(id, autoplay: autoplay, at: seconds, fetched: true)
+            }
+            return
+        }
         do {
-            let f = try AVAudioFile(forReading: library.url(for: track))
+            let f = try AVAudioFile(forReading: fileURL)
             file = f
             current = track
             let url = library.url(for: track)

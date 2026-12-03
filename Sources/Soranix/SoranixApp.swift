@@ -28,7 +28,7 @@ struct SoranixApp: App {
             switch phase {
             case .active:
                 player.visuals.active = true
-                Task { await library.scanDocuments() }
+                Task { await library.refresh() }
             case .background:
                 player.visuals.active = false
                 player.savePosition()
@@ -56,4 +56,5 @@ final class UIState: ObservableObject {
 
     /// The Files picker to show (one for the whole app).
     @Published var importer: Importer?
+    @Published var showFolders = false
 }
