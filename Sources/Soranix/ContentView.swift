@@ -83,7 +83,8 @@ struct DocumentPicker: UIViewControllerRepresentable {
         let picker = kind == .folder
             ? UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
             : UIDocumentPickerViewController(forOpeningContentTypes: Self.playlistTypes, asCopy: true)
-        picker.allowsMultipleSelection = kind == .playlist
+        // Must stay true: with single selection the folder picker's Open button does nothing.
+        picker.allowsMultipleSelection = true
         picker.delegate = context.coordinator
         return picker
     }
