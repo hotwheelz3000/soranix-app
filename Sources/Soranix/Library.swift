@@ -136,10 +136,21 @@ final class Library: ObservableObject {
         importing = true
         defer { importing = false }
         var files: [URL] = []
+        var lists: [URL] = []
         var scoped: [URL] = []
         for url in urls {
             if url.startAccessingSecurityScopedResource() { scoped.append(url) }
             files.append(contentsOf: Self.audioFiles(in: url))
+            lists.append(contentsOf: Self.files(in: url, matching: Self.playlistExtensions))
+        }
+        if files.isEmpty, !lists.isEmpty {
+            // Just playlists: match them to songs already in Soranix.
+            var notes: [String] = []
+            for list in lists { notes.append(await importPlaylist(list, local: move)) }
+            if move { lists.forEach { try? FileManager.default.removeItem(at: $0) } }
+            scoped.forEach { $0.stopAccessingSecurityScopedResource() }
+            message = notes.joined(separator: "\n")
+            return
         }
         if !files.isEmpty {
             message = files.count == 1 ? "Importing 1 song…" : "Importing \(files.count) songs…"
@@ -165,14 +176,126 @@ final class Library: ObservableObject {
                 failed.append(src.lastPathComponent)
             }
         }
+        // Playlists picked along with songs (or found in a folder) go after the songs,
+        // so they can match the songs just added.
+        var notes: [String] = []
+        for list in lists { notes.append(await importPlaylist(list, local: move)) }
+        if move { lists.forEach { try? FileManager.default.removeItem(at: $0) } }
         scoped.forEach { $0.stopAccessingSecurityScopedResource() }
         finishImport(added: added)
+        if !notes.isEmpty, failed.isEmpty {
+            message = ([added > 0 ? "Added \(added) songs" : nil].compactMap { $0 } + notes).joined(separator: "\n")
+            return
+        }
         if files.isEmpty {
             message = "No audio files found"
         } else if let first = failed.first {
             let more = failed.count > 1 ? " (+\(failed.count - 1) more)" : ""
             message = (added > 0 ? "Added \(added). " : "") + "Couldn't read \(first)\(more)"
         }
+    }
+
+    // MARK: M3U playlists (e.g. exported from Flacbox)
+
+    static let playlistExtensions: Set<String> = ["m3u", "m3u8"]
+
+    private struct M3UEntry {
+        var path: String
+        var artist: String?
+        var title: String?
+    }
+
+    /// Makes (or refreshes) a playlist named after the .m3u file, using songs already in
+    /// the library. Returns a one-line result for the toast.
+    private func importPlaylist(_ url: URL, local: Bool) async -> String {
+        let name = url.deletingPathExtension().lastPathComponent
+        let data: Data?
+        if local {
+            data = try? Data(contentsOf: url)
+        } else {
+            let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try? await Task.detached { try Self.coordinatedCopy(from: url, to: tmp) }.value
+            data = try? Data(contentsOf: tmp)
+            try? FileManager.default.removeItem(at: tmp)
+        }
+        guard let data,
+              let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else {
+            return "Couldn't read \(url.lastPathComponent)"
+        }
+        let entries = Self.parseM3U(text)
+        guard !entries.isEmpty else { return "\(name): no songs listed" }
+
+        // Lookup tables: file name, "artist - title", and title alone (if unique).
+        func key(_ s: String) -> String {
+            s.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        var byFile: [String: UUID] = [:]
+        var byArtistTitle: [String: UUID] = [:]
+        var byTitle: [String: UUID] = [:]
+        var titleCount: [String: Int] = [:]
+        for t in tracks {
+            let file = (t.path as NSString).lastPathComponent
+            byFile[key(file)] = t.id
+            byFile[key((file as NSString).deletingPathExtension)] = byFile[key((file as NSString).deletingPathExtension)] ?? t.id
+            byArtistTitle[key(t.artist) + "\u{1}" + key(t.title)] = t.id
+            byTitle[key(t.title)] = t.id
+            titleCount[key(t.title), default: 0] += 1
+        }
+        var ids: [UUID] = []
+        for e in entries {
+            let file = Self.fileName(fromM3UPath: e.path)
+            if let id = byFile[key(file)] ?? byFile[key((file as NSString).deletingPathExtension)] {
+                ids.append(id)
+            } else if let a = e.artist, let t = e.title, let id = byArtistTitle[key(a) + "\u{1}" + key(t)] {
+                ids.append(id)
+            } else if let t = e.title, titleCount[key(t)] == 1, let id = byTitle[key(t)] {
+                ids.append(id)
+            }
+        }
+        guard !ids.isEmpty else {
+            return "\(name): none of its \(entries.count) songs are in Soranix yet"
+        }
+        if let i = playlists.firstIndex(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
+            playlists[i].trackIDs = ids
+            save()
+        } else {
+            createPlaylist(name, tracks: ids)
+        }
+        return "\(name): \(ids.count) of \(entries.count) songs found"
+    }
+
+    private static func parseM3U(_ text: String) -> [M3UEntry] {
+        var out: [M3UEntry] = []
+        var artist: String?
+        var title: String?
+        for raw in text.components(separatedBy: .newlines) {
+            let line = raw.trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "\u{FEFF}"))
+            if line.isEmpty { continue }
+            if line.uppercased().hasPrefix("#EXTINF") {
+                // #EXTINF:123,Artist - Title
+                let info = line.split(separator: ",", maxSplits: 1).dropFirst().first.map(String.init) ?? ""
+                if let r = info.range(of: " - ") {
+                    artist = String(info[..<r.lowerBound])
+                    title = String(info[r.upperBound...])
+                } else {
+                    artist = nil
+                    title = info.nilIfEmpty
+                }
+            } else if line.hasPrefix("#") {
+                continue
+            } else {
+                out.append(M3UEntry(path: line, artist: artist, title: title))
+                artist = nil
+                title = nil
+            }
+        }
+        return out
+    }
+
+    private static func fileName(fromM3UPath path: String) -> String {
+        if let u = URL(string: path), u.scheme != nil { return u.lastPathComponent }
+        let decoded = path.removingPercentEncoding ?? path
+        return (decoded.replacingOccurrences(of: "\\", with: "/") as NSString).lastPathComponent
     }
 
     /// Copies a file, downloading it from iCloud first if needed (blocks; run off the main thread).
@@ -218,12 +341,14 @@ final class Library: ObservableObject {
         }
     }
 
-    private static func audioFiles(in url: URL) -> [URL] {
+    private static func audioFiles(in url: URL) -> [URL] { files(in: url, matching: audioExtensions) }
+
+    private static func files(in url: URL, matching extensions: Set<String>) -> [URL] {
         var isDir: ObjCBool = false
         let exists = FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir)
         // A missing path is usually an iCloud file not downloaded yet; the copy fetches it.
         if !exists || !isDir.boolValue {
-            return audioExtensions.contains(url.pathExtension.lowercased()) ? [url] : []
+            return extensions.contains(url.pathExtension.lowercased()) ? [url] : []
         }
         guard let walker = FileManager.default.enumerator(at: url, includingPropertiesForKeys: nil) else { return [] }
         var out: [URL] = []
@@ -236,7 +361,7 @@ final class Library: ObservableObject {
             } else if name.hasPrefix(".") {
                 continue
             }
-            if audioExtensions.contains(file.pathExtension.lowercased()) { out.append(file) }
+            if extensions.contains(file.pathExtension.lowercased()) { out.append(file) }
         }
         return out.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
     }

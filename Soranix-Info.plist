@@ -28,6 +28,7 @@
             <key>LSItemContentTypes</key>
             <array>
                 <string>public.audio</string>
+                <string>public.m3u-playlist</string>
             </array>
         </dict>
     </array>

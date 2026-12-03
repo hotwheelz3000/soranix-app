@@ -69,10 +69,14 @@ struct DocumentPicker: UIViewControllerRepresentable {
     let folder: Bool
     let onPick: ([URL]) -> Void
 
+    /// Audio plus .m3u/.m3u8 playlists (e.g. exported from Flacbox).
+    static let songTypes: [UTType] = [.audio, .m3uPlaylist]
+        + ["m3u8", "m3u"].compactMap { UTType(filenameExtension: $0) }
+
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
         let picker = folder
             ? UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
-            : UIDocumentPickerViewController(forOpeningContentTypes: [.audio], asCopy: true)
+            : UIDocumentPickerViewController(forOpeningContentTypes: Self.songTypes, asCopy: true)
         picker.allowsMultipleSelection = true
         picker.delegate = context.coordinator
         return picker

@@ -1,1 +1,1 @@
-Swipe a song left in the Library to delete it (or queue it). The delete message now says it only removes Soranix's copy, not the original in Files.
+Import M3U/M3U8 playlists (like Flacbox exports): + ADD > Songs, pick the .m3u. Soranix builds the playlist from songs already in your library and says how many it found.
