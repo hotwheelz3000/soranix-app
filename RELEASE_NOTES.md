@@ -1,1 +1,1 @@
-Adding music now works with iCloud Drive files that aren't downloaded yet: iOS downloads them during the import. + ADD now asks for Songs or a whole Folder, and the app shows "Importing…" as soon as you tap Open.
+Swipe a song left in the Library to delete it (or queue it). The delete message now says it only removes Soranix's copy, not the original in Files.

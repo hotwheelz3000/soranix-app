@@ -105,7 +105,9 @@ struct LibraryView: View {
                 confirmDelete = nil
             }
         } message: {
-            Text("The files are removed from your iPhone.")
+            Text(confirmDelete?.count == 1
+                 ? "Removes Soranix's copy. The original in Files isn't touched."
+                 : "Removes Soranix's copies. The originals in Files aren't touched.")
         }
     }
 
@@ -177,7 +179,8 @@ struct LibraryView: View {
                             isCurrent: player.current?.id == t.id)
                     .onTapGesture { player.play(tracks, startAt: i) }
                     .contextMenu { TrackMenu(ids: [t.id], confirmDelete: $confirmDelete) }
-                    .swipeActions(edge: .trailing) {
+                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                        Button(role: .destructive) { confirmDelete = [t.id] } label: { Label("Delete", systemImage: "trash") }
                         Button { player.enqueue([t.id]) } label: { Label("Queue", systemImage: "text.append") }
                             .tint(Skin.selection)
                     }
