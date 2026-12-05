@@ -99,6 +99,7 @@ final class AddSongsModel: ObservableObject {
     var finish: () -> Void = {}
 
     var count: Int { picks.count + trackIDs.count }
+    var nothingPicked: Bool { picks.isEmpty && trackIDs.isEmpty }
 
     func isPicked(_ url: URL) -> Bool { picks.contains { $0.url == url } }
 
@@ -139,14 +140,14 @@ struct AddSongsToolbar: ViewModifier {
                 ToolbarItem(placement: .principal) {
                     VStack(spacing: 0) {
                         Text("Add songs").font(.headline)
-                        if model.count > 0 {
+                        if !model.nothingPicked {
                             Text("\(model.count) selected").font(.caption).foregroundStyle(.secondary)
                         }
                     }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button { model.finish() } label: { Image(systemName: "checkmark") }
-                        .disabled(model.count == 0)
+                        .disabled(model.nothingPicked)
                         .accessibilityLabel("Add")
                 }
             }
