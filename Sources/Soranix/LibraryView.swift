@@ -137,7 +137,7 @@ struct LibraryView: View {
                 Menu {
                     Button { ui.importer = .files } label: {
                         Label("Add File(s)", systemImage: "music.note")
-                        Text("Linked where they are, no copies")
+                        Text("Saved in Soranix (a copy)")
                     }
                     Button { ui.importer = .folder } label: {
                         Label("Add Folder", systemImage: "folder")
