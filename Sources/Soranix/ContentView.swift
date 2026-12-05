@@ -38,9 +38,19 @@ struct ContentView: View {
             .padding(.top, 4)
         }
         .overlay(alignment: .bottom) { Toast() }
-        .sheet(item: $ui.importer) { kind in
+        // Folders: Apple's own importer, presented by iOS itself (open in place). Apple's picker
+        // inside our own sheet stopped handing back in-place folders, with Open doing nothing.
+        .fileImporter(isPresented: Binding(get: { ui.importer == .folder },
+                                           set: { if !$0, ui.importer == .folder { ui.importer = nil } }),
+                      allowedContentTypes: [.folder], allowsMultipleSelection: true) { result in
+            ui.importer = nil
+            guard case .success(let urls) = result, !urls.isEmpty else { return }
+            library.message = "Linking…"
+            Task { await library.importItems(urls) }
+        }
+        .sheet(item: Binding(get: { ui.importer == .playlist ? ui.importer : nil },
+                             set: { ui.importer = $0 })) { kind in
             DocumentPicker(kind: kind) { urls in
-                // Linked in place, not copied.
                 ui.importer = nil
                 library.message = "Adding…"
                 Task { await library.importItems(urls) }
@@ -90,12 +100,8 @@ struct DocumentPicker: UIViewControllerRepresentable {
         + ["m3u8", "m3u"].compactMap { UTType(filenameExtension: $0) }
 
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        // Folders are linked in place (songs are then added with the in-app Add Songs browser);
-        // small playlist files are simply copied in.
-        let picker = kind == .folder
-            ? UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
-            : UIDocumentPickerViewController(forOpeningContentTypes: Self.playlistTypes, asCopy: true)
-        // Must stay true: with single selection the folder picker's Open button does nothing.
+        // Only for .m3u playlist files, which are small and simply copied in.
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: Self.playlistTypes, asCopy: true)
         picker.allowsMultipleSelection = true
         picker.delegate = context.coordinator
         return picker
