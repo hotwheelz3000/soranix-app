@@ -219,16 +219,6 @@ final class Library: ObservableObject {
             if url.standardizedFileURL.resolvingSymlinksInPath().path.hasPrefix(docs) {
                 return await addTrack(at: url) != nil
             }
-            // Already in the library (same file name and size): don't keep a second copy.
-            let name = url.lastPathComponent.lowercased()
-            let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? nil
-            if tracks.contains(where: { t in
-                fileName(t).lowercased() == name
-                    && (try? self.url(for: t).resourceValues(forKeys: [.fileSizeKey]).fileSize) == size
-            }) {
-                try? FileManager.default.removeItem(at: url)
-                return true
-            }
             let dest = uniqueDestination(for: url.lastPathComponent)
             guard (try? FileManager.default.moveItem(at: url, to: dest)) != nil else { return false }
             return await addTrack(at: dest) != nil

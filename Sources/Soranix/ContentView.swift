@@ -77,7 +77,7 @@ struct ContentView: View {
     }
 }
 
-/// Apple's Files picker.
+/// Apple's Files picker, in open-in-place mode so Soranix can link to the originals.
 struct DocumentPicker: UIViewControllerRepresentable {
     let kind: UIState.Importer
     let onPick: ([URL]) -> Void
@@ -87,12 +87,11 @@ struct DocumentPicker: UIViewControllerRepresentable {
         + ["m3u8", "m3u"].compactMap { UTType(filenameExtension: $0) }
 
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        // Folders are linked in place. Songs and playlists use copy mode: iOS downloads them and
-        // hands over a copy (open-in-place songs from another app's iCloud folder never come back).
+        // Songs and folders are linked in place; small playlist files are simply copied in.
         let picker: UIDocumentPickerViewController
         switch kind {
         case .folder: picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
-        case .files: picker = UIDocumentPickerViewController(forOpeningContentTypes: [.audio], asCopy: true)
+        case .files: picker = UIDocumentPickerViewController(forOpeningContentTypes: [.audio], asCopy: false)
         case .playlist: picker = UIDocumentPickerViewController(forOpeningContentTypes: Self.playlistTypes, asCopy: true)
         }
         // Must stay true: with single selection the folder picker's Open button does nothing.
