@@ -69,13 +69,15 @@ jobs:
       - name: Cache SwiftPM build
         uses: actions/cache@v5
         with:
+          # Package downloads only. Reusing compiled output (.build) from older builds
+          # produced IPAs that signing apps rejected, so the app is compiled fresh each time.
           path: |
-            .build
+            .build/checkouts
+            .build/repositories
             ~/Library/Caches/org.swift.swiftpm
-          key: spm-${{ steps.xcode.outputs.version }}-${{ hashFiles('Package.swift', 'Package.resolved') }}-${{ hashFiles('Sources/**') }}
+          key: spmdeps-${{ steps.xcode.outputs.version }}-${{ hashFiles('Package.swift', 'Package.resolved') }}
           restore-keys: |
-            spm-${{ steps.xcode.outputs.version }}-${{ hashFiles('Package.swift', 'Package.resolved') }}-
-            spm-${{ steps.xcode.outputs.version }}-
+            spmdeps-${{ steps.xcode.outputs.version }}-
 
       - name: Install xtool and SwiftLint
         run: |

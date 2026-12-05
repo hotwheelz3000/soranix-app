@@ -1,2 +1,3 @@
-Changed: Link Music Folder now uses Apple's built-in file importer (shown by iOS itself), so Open should link the folder.
+Fixed: builds 17-19 couldn't be signed (stale build cache). Clean build.
+Changed: Link Music Folder uses Apple's built-in file importer.
 Tip: in the Files app, Share a song > Soranix adds it where it is (no copy).
