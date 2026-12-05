@@ -223,13 +223,23 @@ final class Library: ObservableObject {
             guard (try? FileManager.default.moveItem(at: url, to: dest)) != nil else { return false }
             return await addTrack(at: dest) != nil
         }
-        guard let link = makeLink(for: url, isFolder: false) else { return false }
+        var made = makeLink(for: url, isFolder: false)
+        if made == nil {
+            // Some iCloud files can't be bookmarked until they're on the phone.
+            await ensureLocal(url)
+            made = makeLink(for: url, isFolder: false)
+        }
+        guard let link = made else { return false }
         if tracks.contains(where: { $0.link == link.id }) { return true }
         if let copy = localCopy(matching: url) {
             convert(copy, to: link.id, path: "")
             return true
         }
-        await ensureLocal(url)
+        // Not downloaded: add it now by file name; it downloads and gets its tags on first play.
+        if Self.isCloudOnly(url) {
+            addPlaceholder(at: url, link: link.id, path: "")
+            return true
+        }
         if await addTrack(at: url, link: link.id, path: "") != nil { return true }
         dropLink(link.id)
         return false
@@ -734,6 +744,7 @@ final class Library: ObservableObject {
 
     /// A linked iCloud song that isn't downloaded: added right away from its file name;
     /// tags, art and length are read the first time it plays.
+    @discardableResult
     private func addPlaceholder(at url: URL, link: UUID, path: String) -> UUID {
         if let existing = tracks.first(where: { $0.link == link && $0.path == path }) { return existing.id }
         let guess = Self.nameTags(url)

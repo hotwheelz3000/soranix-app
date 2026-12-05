@@ -4,13 +4,16 @@ import SwiftUI
 struct SoranixApp: App {
     @StateObject private var library: Library
     @StateObject private var player: Player
+    @StateObject private var plugins: Plugins
     @StateObject private var ui = UIState()
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
         let lib = Library()
         _library = StateObject(wrappedValue: lib)
-        _player = StateObject(wrappedValue: Player(library: lib))
+        let player = Player(library: lib)
+        _player = StateObject(wrappedValue: player)
+        _plugins = StateObject(wrappedValue: Plugins(player: player, library: lib))
     }
 
     var body: some Scene {
@@ -19,6 +22,7 @@ struct SoranixApp: App {
                 .environmentObject(library)
                 .environmentObject(player)
                 .environmentObject(ui)
+                .environmentObject(plugins)
                 .preferredColorScheme(.dark)
                 .onOpenURL { url in
                     Task { await library.importItems([url]) }
@@ -28,7 +32,10 @@ struct SoranixApp: App {
             switch phase {
             case .active:
                 player.visuals.active = true
-                Task { await library.refresh() }
+                Task {
+                    await library.refresh()
+                    await plugins.flushScrobbles()
+                }
             case .background:
                 player.visuals.active = false
                 player.savePosition()
@@ -50,7 +57,7 @@ final class UIState: ObservableObject {
 
     @Published var addToPlaylist: AddRequest?
     enum Importer: String, Identifiable {
-        case folder, playlist
+        case folder, files, playlist
         var id: String { rawValue }
     }
 

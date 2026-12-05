@@ -104,6 +104,7 @@ struct EQView: View {
 struct VisView: View {
     @EnvironmentObject private var player: Player
     @EnvironmentObject private var library: Library
+    @EnvironmentObject private var plugins: Plugins
     @AppStorage("bigVisMode") private var mode = 0
 
     var body: some View {
@@ -133,15 +134,23 @@ struct VisView: View {
                     .foregroundStyle(Skin.green)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                VisualizerCanvas(visuals: player.visuals, mode: mode, barGap: 3)
-                    .padding(6)
-                    .frame(maxHeight: .infinity)
-                    .lcd()
-                    .contentShape(Rectangle())
-                    .onTapGesture { mode = mode == 0 ? 1 : 0 }
+                if mode == 2 && plugins.lyricsOn {
+                    LyricsView()
+                        .frame(maxHeight: .infinity)
+                } else {
+                    VisualizerCanvas(visuals: player.visuals, mode: mode == 2 ? 0 : mode, barGap: 3)
+                        .padding(6)
+                        .frame(maxHeight: .infinity)
+                        .lcd()
+                        .contentShape(Rectangle())
+                        .onTapGesture { mode = mode == 0 ? 1 : 0 }
+                }
                 HStack(spacing: 4) {
                     Button("SPECTRUM") { mode = 0 }.buttonStyle(.classic(lit: mode == 0))
                     Button("SCOPE") { mode = 1 }.buttonStyle(.classic(lit: mode == 1))
+                    if plugins.lyricsOn {
+                        Button("LYRICS") { mode = 2 }.buttonStyle(.classic(lit: mode == 2))
+                    }
                     Spacer()
                 }
             }

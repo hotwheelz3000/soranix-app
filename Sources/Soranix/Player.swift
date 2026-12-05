@@ -36,10 +36,16 @@ final class Player: ObservableObject {
     @Published var preamp: Float = 0 { didSet { applyEQ(); saveState() } }
 
     let visuals = Visuals()
+    /// Lyrics, Sleep Timer, ReplayGain and Last.fm (see Plugins.swift).
+    weak var plugins: Plugins?
     private let library: Library
     private let engine = AVAudioEngine()
     private let node = AVAudioPlayerNode()
     private let eq = AVAudioUnitEQ(numberOfBands: 10)
+    /// Per-track level (ReplayGain); never bypassed, unlike the EQ.
+    private let gainUnit = AVAudioUnitEQ(numberOfBands: 0)
+    private var fadeTimer: Timer?
+    private var fadeStep = 0
     private var file: AVAudioFile?
     private var startFrame: AVAudioFramePosition = 0
     private var generation = 0
@@ -51,13 +57,15 @@ final class Player: ObservableObject {
         self.library = library
         engine.attach(node)
         engine.attach(eq)
+        engine.attach(gainUnit)
         for (i, band) in eq.bands.enumerated() {
             band.filterType = .parametric
             band.frequency = Self.eqFrequencies[i]
             band.bandwidth = 1.0
             band.bypass = false
         }
-        engine.connect(node, to: eq, format: nil)
+        engine.connect(node, to: gainUnit, format: nil)
+        engine.connect(gainUnit, to: eq, format: nil)
         engine.connect(eq, to: engine.mainMixerNode, format: nil)
         installTap()
         configureSession()
@@ -282,6 +290,7 @@ final class Player: ObservableObject {
                     if self.current?.id == id {
                         self.current = self.library.track(id)
                         self.updateNowPlaying()
+                        self.plugins?.tagsUpdated(id)
                     }
                 }
             }
@@ -295,7 +304,9 @@ final class Player: ObservableObject {
             generation += 1
             node.stop()
             engine.disconnectNodeOutput(node)
-            engine.connect(node, to: eq, format: f.processingFormat)
+            engine.disconnectNodeOutput(gainUnit)
+            engine.connect(node, to: gainUnit, format: f.processingFormat)
+            engine.connect(gainUnit, to: eq, format: f.processingFormat)
             // Don't take over the audio session on launch; only when playing.
             if autoplay { startEngine() }
             schedule(from: AVAudioFramePosition(seconds * f.processingFormat.sampleRate))
@@ -309,6 +320,7 @@ final class Player: ObservableObject {
             }
             updateNowPlaying()
             saveState()
+            if let t = current { plugins?.trackLoaded(t, url: url, autoplay: autoplay) }
         } catch {
             library.message = "Can't play \(track.title)"
             isPlaying = false
@@ -333,6 +345,10 @@ final class Player: ObservableObject {
     }
 
     private func trackFinished() {
+        if plugins?.takeStopAfterTrack() == true {
+            stop()
+            return
+        }
         if repeatMode == .one, queue.indices.contains(index) {
             load(queue[index], autoplay: true)
         } else if index + 1 < queue.count || repeatMode == .all {
@@ -363,9 +379,41 @@ final class Player: ObservableObject {
         ticker = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
-                if self.isPlaying { self.position = self.currentTime() }
+                if self.isPlaying {
+                    self.position = self.currentTime()
+                    self.plugins?.tick(0.25)
+                }
             }
         }
+    }
+
+    // MARK: plug-in controls
+
+    func setTrackGain(_ db: Float) { gainUnit.globalGain = db }
+
+    /// Sleep Timer: stop with a 6-second fadeout, stop, or pause.
+    func sleep(_ action: Plugins.SleepAction) {
+        guard isPlaying, fadeTimer == nil else { return }
+        switch action {
+        case .stop: stop()
+        case .pause: pause()
+        case .fade:
+            fadeStep = 0
+            fadeTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
+                Task { @MainActor in self?.fadeTick() }
+            }
+        }
+    }
+
+    private func fadeTick() {
+        fadeStep += 1
+        let steps = 30
+        engine.mainMixerNode.outputVolume = volume * Float(max(0, steps - fadeStep)) / Float(steps)
+        guard fadeStep >= steps || !isPlaying else { return }
+        fadeTimer?.invalidate()
+        fadeTimer = nil
+        if isPlaying { stop() }
+        engine.mainMixerNode.outputVolume = volume
     }
 
     // MARK: EQ

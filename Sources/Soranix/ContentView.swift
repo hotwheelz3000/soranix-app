@@ -15,6 +15,7 @@ struct ContentView: View {
     @EnvironmentObject private var player: Player
     @EnvironmentObject private var ui: UIState
     @AppStorage("tab") private var tab: Tab = .library
+    @State private var showPlugins = false
 
     var body: some View {
         ZStack {
@@ -46,6 +47,10 @@ struct ContentView: View {
             }
             .ignoresSafeArea()
         }
+        .sheet(isPresented: $showPlugins) {
+            PluginsView()
+                .presentationDetents([.large])
+        }
         .sheet(isPresented: $ui.showFolders) {
             FoldersView()
                 .presentationDetents([.medium, .large])
@@ -63,6 +68,9 @@ struct ContentView: View {
                     .buttonStyle(.classic(lit: tab == t))
                     .frame(maxWidth: .infinity)
             }
+            Button { showPlugins = true } label: { Image(systemName: "puzzlepiece.extension.fill") }
+                .buttonStyle(.classic)
+                .accessibilityLabel("Plug-ins")
         }
         .lineLimit(1)
         .minimumScaleFactor(0.7)
@@ -79,10 +87,13 @@ struct DocumentPicker: UIViewControllerRepresentable {
         + ["m3u8", "m3u"].compactMap { UTType(filenameExtension: $0) }
 
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        // Folders are linked in place; small playlist files are simply copied in.
-        let picker = kind == .folder
-            ? UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
-            : UIDocumentPickerViewController(forOpeningContentTypes: Self.playlistTypes, asCopy: true)
+        // Songs and folders are linked in place; small playlist files are simply copied in.
+        let picker: UIDocumentPickerViewController
+        switch kind {
+        case .folder: picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
+        case .files: picker = UIDocumentPickerViewController(forOpeningContentTypes: [.audio], asCopy: false)
+        case .playlist: picker = UIDocumentPickerViewController(forOpeningContentTypes: Self.playlistTypes, asCopy: true)
+        }
         // Must stay true: with single selection the folder picker's Open button does nothing.
         picker.allowsMultipleSelection = true
         picker.delegate = context.coordinator
