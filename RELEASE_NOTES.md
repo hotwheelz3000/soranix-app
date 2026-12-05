@@ -1,2 +1,2 @@
-New: Plug-ins (puzzle-piece button next to the tabs): Lyrics, Sleep Timer, ReplayGain and Last.fm Scrobbler, each off by default.
-New: + ADD > Add File(s) links single songs where they are (no copies); iCloud songs download when they first play.
+New: Add Songs, Flacbox style. + ADD > Add Songs (or eject, or + SONGS in a playlist) browses your linked folders inside the app: tick songs, then ✓. No copies, no Files picker.
+Removed: Add File(s).

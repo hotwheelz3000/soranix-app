@@ -135,13 +135,13 @@ struct LibraryView: View {
                     .frame(height: 30)
                     .lcd()
                 Menu {
-                    Button { ui.importer = .files } label: {
-                        Label("Add File(s)", systemImage: "music.note")
-                        Text("Linked where they are, no copies")
+                    Button { ui.addSongs = .init(playlistID: nil) } label: {
+                        Label("Add Songs", systemImage: "music.note")
+                        Text("Browse your folders, no copies")
                     }
                     Button { ui.importer = .folder } label: {
-                        Label("Add Folder", systemImage: "folder")
-                        Text("Go into the folder, wait for Open, tap it")
+                        Label("Link Music Folder", systemImage: "folder")
+                        Text("Once. Go into the folder, wait for Open")
                     }
                     Button { ui.importer = .playlist } label: { Label("Playlist File (.m3u)", systemImage: "music.note.list") }
                 } label: {
@@ -241,7 +241,7 @@ struct LibraryView: View {
             Text("NO MUSIC YET")
                 .font(Skin.mono(16, .bold))
                 .foregroundStyle(Skin.green)
-            Text("Tap + ADD > Add Folder and pick the folder your music is in (e.g. iCloud Drive > Flacbox > Music), or + ADD > Add File(s) for single songs.\n\nSongs play from where they are; nothing is copied.")
+            Text("Tap + ADD > Link Music Folder once and pick the folder your music is in (e.g. iCloud Drive > Flacbox > Music, or a smaller one like R&B Weekly). Go into it and wait for Open.\n\nThen + ADD > Add Songs browses it right here. Songs play from where they are; nothing is copied.")
                 .font(Skin.mono(12))
                 .foregroundStyle(Skin.green.opacity(0.8))
                 .multilineTextAlignment(.center)

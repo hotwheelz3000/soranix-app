@@ -57,11 +57,20 @@ final class UIState: ObservableObject {
 
     @Published var addToPlaylist: AddRequest?
     enum Importer: String, Identifiable {
-        case folder, files, playlist
+        case folder, playlist
         var id: String { rawValue }
     }
 
     /// The Files picker to show (one for the whole app).
     @Published var importer: Importer?
     @Published var showFolders = false
+
+    struct AddSongsRequest: Identifiable {
+        let id = UUID()
+        /// Songs go into this playlist; nil adds them to the library only.
+        let playlistID: UUID?
+    }
+
+    /// The in-app Add Songs browser (Flacbox style).
+    @Published var addSongs: AddSongsRequest?
 }

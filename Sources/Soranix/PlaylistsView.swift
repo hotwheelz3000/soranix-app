@@ -3,6 +3,7 @@ import SwiftUI
 struct PlaylistsView: View {
     @EnvironmentObject private var library: Library
     @EnvironmentObject private var player: Player
+    @EnvironmentObject private var ui: UIState
     @State private var openID: UUID?
     @State private var naming = false
     @State private var renaming = false
@@ -133,7 +134,7 @@ struct PlaylistsView: View {
             .environment(\.editMode, .constant(editing ? .active : .inactive))
             .overlay {
                 if tracks.isEmpty {
-                    Text("Empty. Long-press songs in the\nLibrary to add them here.")
+                    Text("Empty. Tap + SONGS, or long-press\nsongs in the Library.")
                         .font(Skin.mono(12))
                         .foregroundStyle(Skin.green.opacity(0.8))
                         .multilineTextAlignment(.center)
@@ -146,6 +147,8 @@ struct PlaylistsView: View {
                     renaming = true
                 }
                 .buttonStyle(.classic)
+                Button("+ SONGS") { ui.addSongs = .init(playlistID: playlist.id) }
+                    .buttonStyle(.classic)
                 Button("SHUFFLE") {
                     guard !tracks.isEmpty else { return }
                     if !player.shuffle { player.toggleShuffle() }

@@ -488,6 +488,89 @@ final class Library: ObservableObject {
         if !notes.isEmpty { message = notes.joined(separator: "\n") }
     }
 
+    // MARK: Add Songs browser (Flacbox style: browse in the app, no Files picker)
+
+    /// A folder the Add Songs screen can browse: a linked folder, or Soranix's own folder.
+    struct BrowseRoot: Identifiable, Hashable {
+        let id: String
+        let name: String
+        let url: URL
+        /// nil for Soranix's own folder (On My iPhone > Soranix).
+        let link: UUID?
+    }
+
+    struct BrowseEntry: Identifiable, Hashable, Sendable {
+        let url: URL
+        let name: String
+        let isFolder: Bool
+        var id: String { url.path }
+    }
+
+    var browseRoots: [BrowseRoot] {
+        links.filter(\.isFolder).compactMap { l in
+            linkRoots[l.id].map { BrowseRoot(id: l.id.uuidString, name: l.name, url: $0, link: l.id) }
+        }
+    }
+
+    var appRoot: BrowseRoot { BrowseRoot(id: "app", name: "Files in this application", url: documents, link: nil) }
+
+    /// Folders and songs directly inside `url`, folders first. iCloud songs that aren't
+    /// downloaded (".Song.mp3.icloud") are listed by their real name.
+    nonisolated static func listFolder(_ url: URL) -> [BrowseEntry] {
+        guard let items = try? FileManager.default.contentsOfDirectory(
+            at: url, includingPropertiesForKeys: [.isDirectoryKey], options: []) else { return [] }
+        var out: [BrowseEntry] = []
+        for item in items {
+            var name = item.lastPathComponent
+            if name.hasPrefix("."), name.hasSuffix(".icloud") {
+                name = String(name.dropFirst().dropLast(".icloud".count))
+                if audioExtensions.contains((name as NSString).pathExtension.lowercased()) {
+                    out.append(BrowseEntry(url: item.deletingLastPathComponent().appendingPathComponent(name), name: name, isFolder: false))
+                }
+                continue
+            }
+            if name.hasPrefix(".") || name == "Inbox" { continue }
+            let isDir = (try? item.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+            if isDir {
+                out.append(BrowseEntry(url: item, name: name, isFolder: true))
+            } else if audioExtensions.contains(item.pathExtension.lowercased()) {
+                out.append(BrowseEntry(url: item, name: name, isFolder: false))
+            }
+        }
+        return out.sorted {
+            if $0.isFolder != $1.isFolder { return $0.isFolder }
+            return $0.name.localizedStandardCompare($1.name) == .orderedAscending
+        }
+    }
+
+    /// Adds browsed songs where they are (no copies) and returns their ids in the order picked.
+    /// iCloud songs not on the phone are added by file name and download on first play.
+    func addBrowsed(_ urls: [URL], root: BrowseRoot) async -> [UUID] {
+        var ids: [UUID] = []
+        let rootPath = root.url.standardizedFileURL.path
+        for (i, u) in urls.enumerated() {
+            if urls.count > 5 { progress = "Adding \(i + 1)/\(urls.count)…" }
+            guard let link = root.link else {
+                if let id = await addTrack(at: u) { ids.append(id) }
+                continue
+            }
+            let path = rel(u, rootPath)
+            // Picked again after being removed: stop hiding it from rescans.
+            if let li = links.firstIndex(where: { $0.id == link }) { links[li].hidden.removeAll { $0 == path } }
+            if let t = tracks.first(where: { $0.link == link && $0.path == path }) {
+                ids.append(t.id)
+            } else if Self.isCloudOnly(u) {
+                ids.append(addPlaceholder(at: u, link: link, path: path))
+            } else if let id = await addTrack(at: u, link: link, path: path) {
+                ids.append(id)
+            }
+        }
+        progress = nil
+        reindex()
+        save()
+        return ids
+    }
+
     // MARK: M3U playlists (e.g. exported from Flacbox)
 
     nonisolated static let playlistExtensions: Set<String> = ["m3u", "m3u8"]

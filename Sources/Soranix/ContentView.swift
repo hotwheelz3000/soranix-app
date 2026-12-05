@@ -47,6 +47,9 @@ struct ContentView: View {
             }
             .ignoresSafeArea()
         }
+        .sheet(item: $ui.addSongs) { req in
+            AddSongsView(playlistID: req.playlistID)
+        }
         .sheet(isPresented: $showPlugins) {
             PluginsView()
                 .presentationDetents([.large])
@@ -87,13 +90,11 @@ struct DocumentPicker: UIViewControllerRepresentable {
         + ["m3u8", "m3u"].compactMap { UTType(filenameExtension: $0) }
 
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        // Songs and folders are linked in place; small playlist files are simply copied in.
-        let picker: UIDocumentPickerViewController
-        switch kind {
-        case .folder: picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
-        case .files: picker = UIDocumentPickerViewController(forOpeningContentTypes: [.audio], asCopy: false)
-        case .playlist: picker = UIDocumentPickerViewController(forOpeningContentTypes: Self.playlistTypes, asCopy: true)
-        }
+        // Folders are linked in place (songs are then added with the in-app Add Songs browser);
+        // small playlist files are simply copied in.
+        let picker = kind == .folder
+            ? UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
+            : UIDocumentPickerViewController(forOpeningContentTypes: Self.playlistTypes, asCopy: true)
         // Must stay true: with single selection the folder picker's Open button does nothing.
         picker.allowsMultipleSelection = true
         picker.delegate = context.coordinator
